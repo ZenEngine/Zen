@@ -5826,7 +5826,7 @@ namespace zen::test
 		mask.Set(DrawListTags::ShadowReceiver);
 		view.SetDrawListMask(mask);
 		translucentMeshes.CollectDrawPackets(view);
-		ASSERT_EQ(view.GetDrawPacketCount(DrawListTags::ShadowReceiver), 1u) << "半透明のサブメッシュが ShadowReceiver リストに出ていない";
+		ASSERT_EQ(view.NumDrawPackets(DrawListTags::ShadowReceiver), 1u) << "半透明のサブメッシュが ShadowReceiver リストに出ていない";
 		EXPECT_EQ(view.GetDrawList(DrawListTags::ShadowReceiver)[0].sortKey, ShadowReceiverPacketKind::Mesh);
 
 		// キャスター(メイン深度には入れない)。ライトは z=-5 から +Z を見る(z が大きいほど奥)。
@@ -5973,7 +5973,7 @@ namespace zen::test
 			wpoView.SetViewConstants(_device->GetGpuAddress(viewConstants));
 			wpoView.SetDrawListMask(mask);
 			wpoMeshes.CollectDrawPackets(wpoView);
-			ASSERT_EQ(wpoView.GetDrawPacketCount(DrawListTags::ShadowReceiver), 1u);
+			ASSERT_EQ(wpoView.NumDrawPackets(DrawListTags::ShadowReceiver), 1u);
 			EXPECT_EQ(wpoView.GetDrawList(DrawListTags::ShadowReceiver)[0].state.pipeline, wpoBinding.shadowReceiverMarkPipeline)
 				<< "WPO の半透明の packet が印の PSO を運んでいない";
 
@@ -7469,7 +7469,7 @@ namespace zen::test
 				EXPECT_NE(materials->BufferSrvIndex(), rhi::InvalidBindlessIndex);
 			}
 			meshes.CollectDrawPackets(view);
-			EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
+			EXPECT_EQ(view.NumDrawPackets(DrawListTags::GBuffer), 1u);
 			const GBufferOutput gbuffer{ AddGBufferPass(graph, 64, 64, view.GetDrawList(DrawListTags::GBuffer)) };
 			const Probe probe{ readCenter(graph, gbuffer) };
 			meshes.ReleaseMesh(handle);
@@ -7754,7 +7754,7 @@ namespace zen::test
 			mask.Set(DrawListTags::GBuffer);
 			view.SetDrawListMask(mask);
 			meshes.CollectDrawPackets(view);
-			ASSERT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
+			ASSERT_EQ(view.NumDrawPackets(DrawListTags::GBuffer), 1u);
 			RenderGraph graph{ *_device, *_pool };
 			const GBufferOutput gbuffer{ AddGBufferPass(graph, 64, 64, view.GetDrawList(DrawListTags::GBuffer)) };
 			uint16_t normal[2]{};
@@ -7854,7 +7854,7 @@ namespace zen::test
 			if (!meshletPath)
 			{
 				meshes.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::ShadowDepth), 1u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::ShadowDepth), 1u);
 			}
 			const Span<const DrawPacket> packets{ view.GetDrawList(DrawListTags::ShadowDepth) };
 			const rhi::GpuVirtualAddress viewConstants{ AllocateShadowViewConstants(*_device, viewProj) };
@@ -8538,7 +8538,7 @@ namespace zen::test
 			view.SetDrawListMask(mask);
 			view.SetMeshletShadowSkip(true);
 			meshes.CollectDrawPackets(view);
-			const size_t count{ view.GetDrawPacketCount(tag) };
+			const size_t count{ view.NumDrawPackets(tag) };
 			meshes.ReleaseMesh(handle);
 			return count;
 		};

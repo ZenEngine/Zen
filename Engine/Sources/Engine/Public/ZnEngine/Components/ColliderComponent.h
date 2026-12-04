@@ -5,55 +5,72 @@
 namespace zen
 {
 	/**
-	* 衝突形状コンポーネントの基底(純データ)。派生 = Box/Sphere/Capsule。
-	* 寸法はローカル値で持ち、結線層(WorldPhysicsAttachment)がエンティティのワールドスケールを
-	* 掛けて物理形状を作る(形状生成後のスケール変更は MVP では追従しない)。
-	*/
+	 * 衝突形状の部品の基底です。寸法はローカルの値で持ち、物理の形状を作る時にエンティティのワールドスケールが掛かります。
+	 * 形状を作った後のスケールの変更には追従しません
+	 *
+	 * @see Docs/Design/Collision.md
+	 */
 	ZNCLASS(RequireComponent = TransformComponent)
 	class ZNENGINE_API ColliderComponent : public EntityComponent
 	{
 		ZEN_REFLECT_BODY()
 	public:
-		/**
-		* クエリ専用(Collision.md D12): 押し返さず、レイ/オーバーラップ/接触通知にだけ答える。
-		* 同エンティティの queryOnly な形状は solid とは**別ボディ**(Sensor + Query レイヤ)に集まる
-		* (Jolt の Sensor はボディ単位で応答を止めるため、同居させると使い分けられない)。
-		*/
-		[[nodiscard]] bool IsQueryOnly() const noexcept { return _queryOnly; }
-		void SetQueryOnly(bool queryOnly) noexcept { _queryOnly = queryOnly; MarkChanged(); }
+		/** クエリ専用かどうかを返します。クエリ専用の形は押し返さず、レイ、オーバーラップ、接触の通知にだけ答えます */
+		bool IsQueryOnly() const { return _queryOnly; }
+
+		/** クエリ専用かどうかを設定します */
+		void SetQueryOnly(bool queryOnly) { _queryOnly = queryOnly; MarkChanged(); }
 
 		/**
-		* 重なりの通知(Docs/Design/OverlapEvents.md): true = この形を**受け手**にし、重なった相手(Collider・仮想キャラクター)の
-		* Begin / End を固定ステップごとにゲーム(C# の OnOverlapBegin / OnOverlapEnd)へ届ける。相手の側に設定は要らない。
-		* 相手になれるのは衝突チャネルの関係が Overlap のもの(クエリ専用の形は押し返さないので Block も Overlap として読む)。
-		*/
-		[[nodiscard]] bool NotifyOverlaps() const noexcept { return _notifyOverlaps; }
-		void SetNotifyOverlaps(bool notify) noexcept { _notifyOverlaps = notify; MarkChanged(); }
+		 * 重なりを通知するかどうかを返します。true の場合、この形に重なった相手の開始と終了が、固定ステップごとにゲームへ届きます。
+		 * 相手の側に設定は要りません。相手になれるのは、衝突チャネルの関係が Overlap のものです
+		 *
+		 * @see Docs/Design/OverlapEvents.md
+		 */
+		bool IsNotifyingOverlaps() const { return _notifyOverlaps; }
 
-		/** 衝突プリセット名(空 = カスタム。CollisionChannels.md)。 */
-		[[nodiscard]] const String& CollisionPreset() const noexcept { return _collisionPreset; }
+		/** 重なりを通知するかどうかを設定します */
+		void SetNotifyOverlaps(bool notify) { _notifyOverlaps = notify; MarkChanged(); }
+
+		/**
+		 * 衝突プリセットの名前を取得します。空でない場合は、プロジェクト設定のその名前のプリセットを使い、
+		 * 種別チャネルと応答表は無視されます。空の場合は、種別チャネルと応答表をそのまま使います
+		 *
+		 * @see Docs/Design/CollisionChannels.md
+		 */
+		const String& GetCollisionPreset() const { return _collisionPreset; }
+
+		/** 衝突プリセットの名前を設定します */
 		void SetCollisionPreset(StringView preset) { _collisionPreset = String{ preset }; MarkChanged(); }
-		/** 種別チャネル(0..31。プリセットが空のときだけ使う)。 */
-		[[nodiscard]] uint8_t ObjectChannel() const noexcept { return _objectChannel; }
-		void SetObjectChannel(uint8_t channel) noexcept { _objectChannel = channel; MarkChanged(); }
-		/** 応答表(32 チャネル × 2bit。プリセットが空のときだけ使う)。 */
-		[[nodiscard]] uint64_t CollisionResponses() const noexcept { return _collisionResponses; }
-		void SetCollisionResponses(uint64_t responses) noexcept { _collisionResponses = responses; MarkChanged(); }
+
+		/** 種別チャネルを取得します。0 から 31 の値で、既定は 0 です */
+		uint8_t GetObjectChannel() const { return _objectChannel; }
+
+		/** 種別チャネルを設定します */
+		void SetObjectChannel(uint8_t channel) { _objectChannel = channel; MarkChanged(); }
+
+		/**
+		 * 応答表を取得します。32 個のチャネルごとに 2 ビットを使い、0 が Ignore、1 が Overlap、2 が Block です。
+		 * 既定は全部のチャネルが Block です
+		 */
+		uint64_t GetCollisionResponses() const { return _collisionResponses; }
+
+		/** 応答表を設定します */
+		void SetCollisionResponses(uint64_t responses) { _collisionResponses = responses; MarkChanged(); }
 
 	private:
 		ZNPROPERTY()
 		bool _queryOnly{ false };
+
 		ZNPROPERTY()
 		bool _notifyOverlaps{ false };
 
-		//--- 衝突チャネル(Docs/Design/CollisionChannels.md)。UE の Collision Presets / Object Type / Collision Responses と同形。
-		//    preset が空でなければプロジェクト設定(WorldGameSettings::collisionPresets)のその名前を使い、下の 2 値は無視される
-		//    (プリセットを直せば全配置に効く)。空 = カスタム(objectChannel + responses をそのまま使う)。
-		//    responses = 32 チャネル × 2bit(0 Ignore / 1 Overlap / 2 Block)。既定 = チャネル 0(WorldStatic)・全 Block。 ---
 		ZNPROPERTY()
 		String _collisionPreset{};
+
 		ZNPROPERTY()
 		uint8_t _objectChannel{ 0 };
+
 		ZNPROPERTY()
 		uint64_t _collisionResponses{ 0xAAAAAAAAAAAAAAAAull };
 	};

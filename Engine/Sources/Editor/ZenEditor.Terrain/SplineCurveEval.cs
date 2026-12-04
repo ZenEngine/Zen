@@ -97,7 +97,7 @@ namespace ZenEditor.Terrain
         public float Length => _cumulative.Length == 0 ? 0.0f : _cumulative[^1];
         public bool IsClosedLoop => _closed;
 
-        public Vector3 Position(float key)
+        public Vector3 GetPositionAtKey(float key)
         {
             if (_points.Length == 0)
             {
@@ -111,7 +111,7 @@ namespace ZenEditor.Terrain
             return SegmentPosition(index, t);
         }
 
-        public Vector3 Tangent(float key)
+        public Vector3 GetTangentAtKey(float key)
         {
             if (NumSegments == 0)
             {
@@ -121,7 +121,7 @@ namespace ZenEditor.Terrain
             return SegmentDerivative(index, t);
         }
 
-        public float DistanceAtPoint(int index)
+        public float GetDistanceAtPoint(int index)
         {
             if (_cumulative.Length == 0)
             {
@@ -131,7 +131,7 @@ namespace ZenEditor.Terrain
             return sample < _cumulative.Length ? _cumulative[sample] : _cumulative[^1];
         }
 
-        public float KeyAtDistance(float distance)
+        public float GetKeyAtDistance(float distance)
         {
             if (_cumulative.Length < 2)
             {
@@ -301,15 +301,15 @@ namespace ZenEditor.Terrain
             spacing = spacing > 0.01f ? spacing : 0.01f;
             for (int s = 0; s < segments; s++)
             {
-                float begin = DistanceAtPoint(s);
-                float end = s + 1 < segments ? DistanceAtPoint(s + 1) : Length;
+                float begin = GetDistanceAtPoint(s);
+                float end = s + 1 < segments ? GetDistanceAtPoint(s + 1) : Length;
                 float span = end - begin;
                 int divisions = Math.Max(1, (int)MathF.Ceiling(span / spacing));
                 divisions = Math.Min(divisions, 4096);
                 for (int i = 0; i < divisions; i++)
                 {
                     float d = begin + span * i / divisions;
-                    float key = span <= 1.0e-6f ? s : KeyAtDistance(d);
+                    float key = span <= 1.0e-6f ? s : GetKeyAtDistance(d);
                     // 区間 s の中に留める(累積表の端で隣の区間へ丸まらないように)。
                     key = Math.Clamp(key, s, s + 1);
                     result.Add((SegmentPosition(s, key - s), key));

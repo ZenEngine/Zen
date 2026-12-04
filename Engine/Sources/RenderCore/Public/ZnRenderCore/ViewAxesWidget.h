@@ -49,7 +49,7 @@ namespace zen
 	*/
 	[[nodiscard]] ZNRENDERCORE_API int32_t HitTestViewAxes(const ViewAxesLayout& layout, float x, float y);
 
-	//--- ホバー共有(viewId = RenderView::ViewId() = ViewportId.raw)。
+	//--- ホバー共有(viewId = RenderView::GetViewId() = ViewportId.raw)。
 	//    書き手 = viewport client(入力)、読み手 = ViewAxesPass(強調表示)。
 	//    TransformGizmo と同じ単一スレッド前提(入力と描画パス構築は同一スレッド)。
 	ZNRENDERCORE_API void SetViewAxesHover(uint64_t viewId, int32_t hover);

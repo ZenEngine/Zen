@@ -332,8 +332,8 @@ namespace zen::test
 					view.SetNearPlane(0.1f);
 					view.SetFrameIndex(h.frame);
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
 					perView.invViewProjUnjittered = perView.invViewProj;

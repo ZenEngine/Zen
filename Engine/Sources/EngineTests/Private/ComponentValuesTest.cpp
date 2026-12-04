@@ -223,10 +223,10 @@ TEST(ComponentValuesTest, ReadAppliesStringFields)
 	ASSERT_TRUE(ReadComponentValues(component, colliderType, ZtfsDoc{}.Utf8("_collisionPreset", "OverlapAll").Bytes()));
 	const BoxColliderComponent* const collider{ entity.FindComponentByType<BoxColliderComponent>() };
 	ASSERT_NE(collider, nullptr);
-	EXPECT_TRUE(collider->CollisionPreset().Equals(StringView{ u8"OverlapAll" }));
+	EXPECT_TRUE(collider->GetCollisionPreset().Equals(StringView{ u8"OverlapAll" }));
 
 	ASSERT_TRUE(ReadComponentValues(component, colliderType, ZtfsDoc{}.Utf8("_collisionPreset", "").Bytes()));
-	EXPECT_TRUE(collider->CollisionPreset().IsEmpty());
+	EXPECT_TRUE(collider->GetCollisionPreset().IsEmpty());
 }
 
 // スクリプトの部品 = アンカー。作ると追加の通知(値は空)、値を読むと値の通知が届く。外すのは破棄だけ(直接通知は使わない)。

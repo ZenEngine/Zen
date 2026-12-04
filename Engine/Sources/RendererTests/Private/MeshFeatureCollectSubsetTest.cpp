@@ -167,10 +167,10 @@ namespace zen::test
 				_meshes->CollectDrawPackets(view);
 				return Collected{
 					.visited = _meshes->LastCollectVisitedCount(),
-					.gbuffer = view.GetDrawPacketCount(DrawListTags::GBuffer),
-					.shadow = view.GetDrawPacketCount(DrawListTags::ShadowDepth),
-					.selection = view.GetDrawPacketCount(DrawListTags::SelectionMask),
-					.wireframe = view.GetDrawPacketCount(DrawListTags::Wireframe),
+					.gbuffer = view.NumDrawPackets(DrawListTags::GBuffer),
+					.shadow = view.NumDrawPackets(DrawListTags::ShadowDepth),
+					.selection = view.NumDrawPackets(DrawListTags::SelectionMask),
+					.wireframe = view.NumDrawPackets(DrawListTags::Wireframe),
 				};
 			}
 

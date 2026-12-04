@@ -172,8 +172,8 @@ namespace zen
 	RGTextureHandle CircularOccluderAoPass::AddPasses(RenderGraph& graph, const RenderView& view,
 		const RGTextureHandle sceneDepth, const RGTextureHandle gbufferNormal, const CircularOccluderAoSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		// 詰めたバッファの MIP 数: 短辺が 1 になる段まで・最大 8(メインが読む MIP は標本の配置の広がりで決まる)。
 		const uint32_t mipCount{ std::clamp(static_cast<uint32_t>(std::bit_width((std::min)(width, height))), 1u, kMaxPackedMipLevels) };
@@ -181,7 +181,7 @@ namespace zen
 
 		OccluderAoPassConstants baseConstants{};
 		FillConstants(baseConstants, width, height, mipCount, SeedFromNoiseIndex(settings.temporalNoiseIndex),
-			view.WorldToView(), view.ViewToClip());
+			view.GetWorldToView(), view.GetViewToClip());
 		baseConstants.writeFinalTerm = filterMode == 0 ? 1u : 0u;
 		baseConstants.input0Index = rhi::InvalidBindlessIndex;
 		baseConstants.input1Index = rhi::InvalidBindlessIndex;

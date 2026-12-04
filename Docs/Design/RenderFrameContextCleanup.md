@@ -83,7 +83,7 @@ class RenderView {
   `CapturedView` は Engine の型(`CameraState` / `RenderScene*` を含む)。RenderCore から見えるのは `RenderViewSettings` + frame + time の部分だけなので、
   その部分を RenderCore の小さな struct **`ViewFrameInputs { RenderViewSettings settings; uint64_t frameIndex; double timeSeconds; }`** に切り、
   `CapturedView` がそれをメンバに持ち、`RenderView` はそのメンバを指す。
-- `RenderPipelineContext` の `width/height/outputWidth/outputHeight` は `view.Width()` 等の転記なので削除し、呼び出し側(22 箇所)は `frame.view.Width()` を読む。
+- `RenderPipelineContext` の `width/height/outputWidth/outputHeight` は `view.GetWidth()` 等の転記なので削除し、呼び出し側(22 箇所)は `frame.view.GetWidth()` を読む。
 
 ### 2-3. 旧 Blackboard の削除と ProductStore の位置
 

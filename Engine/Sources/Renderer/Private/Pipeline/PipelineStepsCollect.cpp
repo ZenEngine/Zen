@@ -55,7 +55,7 @@ namespace zen
 		// 肌のプロファイルの表: 枠 0 = 既定のプロファイル(r.SSS.* の今の値)を置いてから、変わっていれば GPU へ転送する
 		// (値が同じなら印は立たない = CVar を触らないフレームは転送しない)。
 		SubsurfaceProfileBuffer& subsurfaceProfiles{ ctx.scene.GetSubsurfaceProfiles() };
-		subsurfaceProfiles.Table().SetDefault(SubsurfaceScatteringPass::CurrentProfileGpu());
+		subsurfaceProfiles.Table().SetDefault(SubsurfaceScatteringPass::DefaultProfileGpu());
 		subsurfaceProfiles.Flush(ctx.graph, SubsurfaceScatteringPass::CurrentMaxRadiusU());
 		// コンピュートスキニング(全読みパスより前)。「同一 frameIndex の再呼び出しは no-op」契約には device のフレーム番号を渡す
 		// (viewport ローカルの FrameIndex だと 2 つ目の viewport が別フレームに見えて二重 dispatch / 取りこぼしになる)。
@@ -73,7 +73,7 @@ namespace zen
 		}
 		// 地形: quadtree LOD cut の更新(**カメラ依存**なので view ごと。MeshFeature へ acquire/release/差し替えを
 		// 積む=必ず meshletScene->Update より前)→ dirty ノードの頂点生成 CS(2 つ目以降の view は差分ゼロなら no-op)。
-		scene->GetTerrainFeature().UpdateLod(CameraPositionFromWorldToView(view.WorldToView()), frame.frameIndex);
+		scene->GetTerrainFeature().UpdateLod(CameraPositionFromWorldToView(view.GetWorldToView()), frame.frameIndex);
 		// 編集セッション(ブラシ → 合成 → WorldData → 祖先間引き → ノード dirty)は頂点生成より前。dirty 無しなら no-op。
 		// 専用グラフで即提出する: ノードテクスチャ(高さ/Slope/Curvature)は UAV で書かれ、SRV へ戻るのはグラフ終端なので、
 		// view グラフに積むと同じグラフの頂点生成/リゾルブ/散布が raw index で UAV 状態のテクスチャを読んでしまう。
@@ -95,7 +95,7 @@ namespace zen
 			{
 				sunDirection = Vector3f{ -sunLight.direction[0], -sunLight.direction[1], -sunLight.direction[2] };
 			}
-			const float altitudeKm{ CameraPositionFromWorldToView(view.WorldToView()).GetY() * skyParams.kilometersPerWorldUnit };
+			const float altitudeKm{ CameraPositionFromWorldToView(view.GetWorldToView()).GetY() * skyParams.kilometersPerWorldUnit };
 			sunTransmittance.camera = SkyAtmosphereFeature::ComputeSunTransmittance(skyParams, sunDirection, altitudeKm);
 			// 海は受光点 = 海面高度で引く(高高度カメラの値を海に使うと僅かに明るい)。
 			const float seaAltitudeKm{ (std::max)(scene->GetOceanFeature().SeaLevel(), 0.0f) * skyParams.kilometersPerWorldUnit };
@@ -122,7 +122,7 @@ namespace zen
 
 		// ---- ワイヤフレーム表示(view の ViewMode): 専用リストだけ収集して置き換え描画する
 		//      (Render() が collect 直後に早期 return = 以降のパイプラインは一切積まれない)。 ----
-		const bool wireframeMode{ view.Settings().viewMode == ViewMode::Wireframe };
+		const bool wireframeMode{ view.GetSettings().viewMode == ViewMode::Wireframe };
 
 		// ---- VisBuffer(メッシュレット GPU 駆動)経路の有効判定。有効な view ではメッシュレット対応
 		//      インスタンスが GBuffer リストから抜ける(GPU 駆動側が描く)ため、collect 前に確定させる。
@@ -156,28 +156,28 @@ namespace zen
 				wind.direction[1] = sceneWind.direction[1];
 				wind.direction[2] = sceneWind.direction[2];
 				wind.speed = sceneWind.speed;
-				wind.time = view.TimeSeconds();
+				wind.time = view.GetTimeSeconds();
 				// 前時刻 = このビューの履歴画像を描いたときの時刻(Docs/Design/GameTime.md §4.2)。履歴が無効
 				// (初回・シーン差し替え・リサイズ・カメラカット)なら今の時刻 = 動き 0。止まった直後の最初の描画では
 				// 前回描いた時刻から止まった時刻までの動きが正しく出る(差を強制的に 0 にしない)。
 				ViewState::FoliageWindHistory& windHistory{ frame.state.foliageWind };
-				wind.prevTime = (windHistory.valid && windHistory.epoch == view.TemporalEpoch())
+				wind.prevTime = (windHistory.valid && windHistory.epoch == view.GetTemporalEpoch())
 					? windHistory.time : wind.time;
 				windHistory = ViewState::FoliageWindHistory{
-					.time = wind.time, .epoch = view.TemporalEpoch(), .valid = true };
+					.time = wind.time, .epoch = view.GetTemporalEpoch(), .valid = true };
 				wind.gust = sceneWind.gust;
 				wind.strength = sceneWind.strength;
 				meshletScene->SetFoliageWind(wind);
 			}
 			// 八面体インポスタのビルボード基準(メインカメラ。Foliage.md M6)。
-			meshletScene->SetImpostorView(CameraPositionFromWorldToView(view.WorldToView()), kFoliageImpostorViewsPerAxis);
+			meshletScene->SetImpostorView(CameraPositionFromWorldToView(view.GetWorldToView()), kFoliageImpostorViewsPerAxis);
 			meshletScene->Update(scene->GetMeshFeature());
 			// 永続 GPU シーンの差分コピーを最初に積む(以降のカリング/ラスタ/リゾルブが VRAM 常駐の
 			// 最新レコードを読む)。差分ゼロならパスは積まれない(2 ビュー目以降は自然に no-op)。
 			meshletScene->FlushUploads(graph);
 			// 植生散布(GPU 生成): 予約範囲へ 128B レコードを直接書く。Flush の後・カリングの前(graph が順序を張る)。
 			scene->GetFoliageFeature().AddGeneratePasses(graph, *meshletScene,
-				CameraPositionFromWorldToView(view.WorldToView()));
+				CameraPositionFromWorldToView(view.GetWorldToView()));
 		}
 		// メッシュレットシャドウ(r.Shadow.Meshlet): 対応インスタンスの影は GPU 駆動(ライト空間カリング +
 		// MS 深度ラスタ)が描く。有効時は MeshFeature の ShadowDepth 提出を同一判定でスキップさせる
@@ -211,7 +211,7 @@ namespace zen
 			// Masked の影のマスク評価(Docs/Design/MeshletShadowMasked.md)。共有バッファの SRV はフレームごとに引く
 			// (再生成で index が変わりうる = DrawPacket と同じ規約)。時刻はメインビューのマスクと同じ。
 			meshletShadowContext.material.materialBufferSrv = scene->GetMaterialSystem().BufferSrvIndex();
-			meshletShadowContext.material.timeSeconds = view.TimeSeconds();
+			meshletShadowContext.material.timeSeconds = view.GetTimeSeconds();
 			meshletShadowContext.unorderedSlots = GCVarShadowMeshletUnorderedSlots.Get() != 0;
 			meshletShadowContext.hierarchyCull = static_cast<uint32_t>((std::clamp)(GCVarMeshletHierarchyCull.Get(), 0, 2));
 			meshletShadowContext.hierarchyNodeOcclusion = GCVarShadowMeshletHierarchyOcclusion.Get() != 0 ? 1u : 0u;
@@ -298,7 +298,7 @@ namespace zen
 		}
 		// エディタ開発アイコン(表示の真実は per-view の showEditorIcons。feature 側も同設定でゲートする
 		// = OFF の view ではアイコンが Picking/SelectionMask にも載らない)。
-		if (hasEditorIcons && scene != nullptr && view.Settings().showEditorIcons)
+		if (hasEditorIcons && scene != nullptr && view.GetSettings().showEditorIcons)
 		{
 			drawListMask.Set(DrawListTags::EditorIcon);
 		}

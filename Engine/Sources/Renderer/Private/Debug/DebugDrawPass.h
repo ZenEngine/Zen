@@ -29,7 +29,7 @@ namespace zen
 		DebugDrawPass& operator=(const DebugDrawPass&) = delete;
 
 		/**
-		* このビューに描く線分(segments = view.DebugLines()。その view のシーンの公開済みの線分)を graph へ積み、合成後の
+		* このビューに描く線分(segments = view.GetDebugLines()。その view のシーンの公開済みの線分)を graph へ積み、合成後の
 		* LDR カラー(入力と同じハンドル)を返す。空なら ldrColor をそのまま返す(パスを積まない)。sceneDepth は reverse-Z 深度(SRV)。
 		* 他のシーンの線分はここへ来ない(線分はシーンごとに公開される)。
 		*/

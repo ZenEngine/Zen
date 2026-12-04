@@ -57,7 +57,7 @@ namespace zen
 
 		/**
 		* 今フレームの prev/cur をグラフへ import して返す。フレームにつき 1 回だけ呼ぶこと
-		* (key は RenderView::HistoryKey() = Engine フレーム番号 + view の履歴世代)。
+		* (key は RenderView::GetHistoryKey() = Engine フレーム番号 + view の履歴世代)。
 		* desc の usage には ShaderResource と書き込み側(UnorderedAccess or RenderTarget)を含めること。
 		*
 		* 有効性の判定(いずれかで valid=false):

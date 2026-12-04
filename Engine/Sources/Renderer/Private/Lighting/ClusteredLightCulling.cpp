@@ -60,15 +60,15 @@ namespace zen
 		const uint32_t reflectionProbeCount{ reflectionProbes.ProbeCount() };
 		constexpr uint32_t kMaxProbesPerCluster{ 8 };
 
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		const uint32_t tileSize{ static_cast<uint32_t>((std::max)(GCVarClusterTileSize.Get(), 8)) };
 		const uint32_t gridX{ (width + tileSize - 1) / tileSize };
 		const uint32_t gridY{ (height + tileSize - 1) / tileSize };
 		const uint32_t gridZ{ static_cast<uint32_t>(std::clamp(GCVarClusterZSlices.Get(), 1, 64)) };
 		const uint32_t maxLights{ static_cast<uint32_t>(std::clamp(GCVarClusterMaxLights.Get(), 1, 1024)) };
 		const uint32_t clusterCount{ gridX * gridY * gridZ };
-		const float zNear{ (std::max)(view.NearPlane(), 1.0e-3f) };
+		const float zNear{ (std::max)(view.GetNearPlane(), 1.0e-3f) };
 		const float zFar{ (std::max)(GCVarClusterMaxDistance.Get(), zNear + 1.0f) };
 
 		ClusteredLightGrid result{};
@@ -131,8 +131,8 @@ namespace zen
 			? reflectionProbes.ProbeBufferSrv() : rhi::InvalidBindlessIndex;
 		base.reflectionProbeCount = reflectionProbeCount;
 		base.maxProbesPerCluster = kMaxProbesPerCluster;
-		base.invProj = view.ViewToClip().InverseFast(); // clip→view(タイル隅の逆投影)
-		base.worldToView = view.WorldToView();          // world→view(ライト位置)
+		base.invProj = view.GetViewToClip().InverseFast(); // clip→view(タイル隅の逆投影)
+		base.worldToView = view.GetWorldToView();          // world→view(ライト位置)
 
 		// ---- パス 1: froxel AABB 構築(view 空間)。 ----
 		struct BuildPassData

@@ -139,13 +139,13 @@ Private/Pipeline/
 | 24 | Translucent | `AddTranslucency` | drawLists | sceneColor、*separateTranslucency* | |
 | 25 | DebugSpheres | `DebugSpheresRenderer::AddPasses` | lightInputs | sceneColor | |
 | 26 | Taa | `AddTaa`(外部アップスケーラがあれば呼ばない) | velocity | sceneColor | |
-| 27 | PostProcess | `PostProcessRenderer::AddPasses` | *separateTranslucency*、SSR の色履歴の取り込み先 | sceneColor、*preBloomSceneColor* | |
+| 27 | PostProcess | `PostProcessRenderer::AddPasses` | *separateTranslucency*、SSR の色履歴の取り込み先 | sceneColor(Bloom を含まない)、*bloom*(ピラミッド + 強さ) | |
 | 28 | (XeSS) | `ITemporalUpscaler::AddPasses` | sceneColor, sceneDepth, velocity | *upscaledColor* | Main |
-| 29 | Exposure | `AddExposure` | *preBloomSceneColor* | *exposure* | Main / Debug |
+| 29 | Exposure | `AddExposure` | sceneColor | *exposure* | Main / Debug |
 | 30 | DebugView | `AddDebugView` | *ssao* / *ssr* / *sssDiffuse* / *fogVolume* / *exposure* | → finalColor | Debug |
-| 31 | LocalExposure | `AddLocalExposure` | *exposure*, *preBloomSceneColor* | *localExposure* | Main |
+| 31 | LocalExposure | `AddLocalExposure` | *exposure*, sceneColor | *localExposure* | Main |
 | 32 | Upscale | `AddUpscale` | *upscaledColor* | *outputColor*(色 + 深度。出力解像度) | Main |
-| 33 | Tonemap | `AddTonemap` | *outputColor*, *exposure*, *localExposure* | → finalColor / hdrOutputColor | Main |
+| 33 | Tonemap | `AddTonemap` | *outputColor*, *exposure*, *localExposure*, *bloom*(合成はここ) | → finalColor / hdrOutputColor | Main |
 | 34 | Fxaa | `AddFxaa` | — | finalColor(HDR 表示は hdrOutputColor) | Main |
 | 35 | SceneOverlay | `SceneOverlayRenderer::AddPasses` | *outputColor.depth* | finalColor | Main |
 | 36 | EditorHud | `EditorHudRenderer::AddPasses` | drawLists | finalColor | 全部 |
@@ -168,7 +168,7 @@ Private/Pipeline/
 | フレームだけ(RenderFrame の blackboard・Render のローカル変数・RenderGraph の transient) | `RenderPipeline::Render` のスタック / RenderGraph | Render を抜けたら消える |
 | デバイス共有(PSO・シェーダバイトコード・サンプラ) | `PsoCache` / `ShaderLibrary` | RenderSystem 破棄 |
 | パスとステップ(PSO ハンドル・パス固有の永続資源・ステップの状態) | `RenderPipeline`(非公開の `Impl`) | パイプライン破棄 |
-| 外部アップスケーラの状態(XeSS の SDK コンテキスト 等) | その `ITemporalUpscaler` の実体(パイプライン所有) | 登録世代が進んだら作り直し(§2-2)。履歴は `view.TemporalEpoch()` の変化でリセット |
+| 外部アップスケーラの状態(XeSS の SDK コンテキスト 等) | その `ITemporalUpscaler` の実体(パイプライン所有) | 登録世代が進んだら作り直し(§2-2)。履歴は `view.GetTemporalEpoch()` の変化でリセット |
 
 無効化の口は `TemporalHistoryKey{frameIndex, epoch}` 1 つ(RenderView::HistoryKey / TemporalEpoch)。履歴を持つパスを足すときは
 HistoryTexture を使って key を渡すか、自前状態なら epoch 変化でリセットする。
@@ -1048,8 +1048,8 @@ O3DE「Pass System」。
 
 ## 5. 内部解像度と出力解像度(アップスケーラの土台)
 
-- `RenderView::Width()/Height()` = **内部(レンダー)解像度**。G-Buffer/ライティング/TAA/DOF 等、シーンを描く全パスはこれで確保する
-  (既存パスは無改造)。`RenderView::OutputWidth()/OutputHeight()` = **出力解像度**(未設定なら内部と同じ)。
+- `RenderView::GetWidth()/GetHeight()` = **内部(レンダー)解像度**。G-Buffer/ライティング/TAA/DOF 等、シーンを描く全パスはこれで確保する
+  (既存パスは無改造)。`RenderView::GetOutputWidth()/GetOutputHeight()` = **出力解像度**(未設定なら内部と同じ)。
   `RenderFrame` も `width/height`(内部)と `outputWidth/outputHeight`(出力)を持つ。
 - 結線層(ViewportRenderer)が viewport サイズを出力解像度にし、内部解像度を `r.RenderScale`(0.25..1)倍で決める。
   置き換え表示の分岐(Wireframe/DebugView)は等倍(アップスケーラを通らない)。TAA ジッタは内部解像度の ±0.5px。
@@ -1062,7 +1062,7 @@ O3DE「Pass System」。
   `ProvidesCapability<ITemporalJitterProvider>`、出力サイズは `ctx.outputWidth/outputHeight`。SceneColor を Modifies しない。
 - ピッキング: `ViewportContext::RequestPick(x, y)` は出力解像度(マウス)座標。要求は Extract が `PickRequestFramePacket` へ移し、描画側で view の状態(`ViewState::picking`)に置かれ、`PickingPass` が描画時に内部解像度へ写す(ID バッファは内部解像度)。ピッキングを持たないパイプライン(ゲーム view)への要求は捨てる。
 - (旧: アップスケーラが `Modifies<SceneColor>` で出力解像度へ差し替える契約は 2026-09-22 に廃止。上記のとおり別成果で渡す。)
-  BeforePostProcess でなく AfterPostProcess なのは、DOF/MB/Bloom の各パスが `view.Width()` = 内部解像度で確保するため
+  BeforePostProcess でなく AfterPostProcess なのは、DOF/MB/Bloom の各パスが `view.GetWidth()` = 内部解像度で確保するため
   (出力解像度ポストは将来課題。ポスト後の HDR を再構成する = ブルーム/ボケも蓄積対象になる)。
 - **ジッタ系列の能力**(`ITemporalJitterProvider`、RenderPipelineCapabilities.h): provider はパイプラインに 1 つ(Taa ノード = Halton(2,3) 8 位相、
   アップスケーラノード = 比の面積に応じた長い系列 + 品質段階からの内部解像度比)。結線層は `RenderPipeline::ResolveTemporalViewSetup(viewMode, request)`

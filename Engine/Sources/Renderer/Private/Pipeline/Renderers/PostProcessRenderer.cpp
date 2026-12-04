@@ -42,7 +42,7 @@ namespace zen
 
 	}
 
-	RGTextureHandle PostProcessRenderer::AddPasses(RenderFrame& ctx, VelocityPass& velocityPassRef,
+	FrameBloom PostProcessRenderer::AddPasses(RenderFrame& ctx, VelocityPass& velocityPassRef,
 		const RGTextureHandle separateTranslucency)
 	{
 		const bool pathTracerActive{ ctx.blackboard.Get<FrameSceneColor>().pathTraced };
@@ -64,24 +64,24 @@ namespace zen
 
 		// ---- TAA は直前の AddTaa。ここは TAA 後の HDR を受け取る。 ----
 
-		// ---- Bloom のピラミッド(r.Bloom.Async): DOF/モーションブラーと**重ねる**ため、DOF 前の HDR から compute キューで先に積む。
-		//      入力がボケ前になる(旧: DOF 後 = ボケた輝点にもブルーム)が、しきい値なし低強度合成では差が見えない。
-		//      合成は DOF/MB の後(グラフィックスキュー)。r.Bloom.Async 0 で旧配置(DOF 後に一括)へ戻る。 ----
-		const BloomParams& bloom{ PostProcessOf(view).Get<BloomParams>() };
-		const bool bloomActive{ view.Settings().IsShown(ShowFlags::Bloom) && bloom.IsActive() };
+		// ---- Bloom のピラミッド(r.Bloom.Async 1): DOF/モーションブラーと**重ねる**ため、DOF 前の HDR から compute キューで先に積む。
+		//      入力がボケ前になる(既定: DOF 後 = ボケた輝点にもブルーム)が、しきい値なし低強度合成では差が見えない。
+		//      合成はどちらの配置でもトーンマップのパス(FrameBloom)。----
+		const BloomParams& bloomParams{ PostProcessOf(view).Get<BloomParams>() };
+		const bool bloomActive{ view.GetSettings().IsShown(ShowFlags::Bloom) && bloomParams.IsActive() };
 		const bool bloomAsync{ bloomActive && GCVarBloomAsync.Get() != 0 };
-		BloomPass::Pyramid bloomPyramid{};
+		FrameBloom bloom{};
 		if (bloomAsync)
 		{
 			const RenderGraph::AsyncComputeScope asyncScope{ graph, true };
-			bloomPyramid = _bloomPass->AddPyramidPasses(graph, sceneColor, view, bloom);
+			bloom = _bloomPass->AddPasses(graph, sceneColor, view, bloomParams);
 		}
 
 		// ---- DOF(r.DOF)→ モーションブラー(r.MotionBlur): TAA 後・SSR capture 後(反射ソースは鮮明なまま)・
 		//      Bloom 合成前。正射影と PT ではスキップ。 ----
 		if (!pathTracerActive && !IsOrthographicView(view))
 		{
-			const RenderViewSettings& viewSettings{ view.Settings() };
+			const RenderViewSettings& viewSettings{ view.GetSettings() };
 			const PostProcessSnapshot& pp{ PostProcessOf(view) };
 			// 値は解決済み(開発用 CVar = r.DOF / r.DOF.Scatter 等も同期点で畳み込み済み = ApplyDevelopmentPostProcessOverrides)。
 			// ここは per-view のショーフラグ AND IsActive() だけ。フラグを落とした viewport では強制 On でも積まない。
@@ -119,27 +119,22 @@ namespace zen
 		}
 
 		// ---- 分離半透明(TranslucencyPass.md §10): DOF / モーションブラーの**後**・Bloom の**前**に重ねる = 背景の深度・速度で
-		//      ボケたり流れたりしない。Bloom 前なので発光する粒はにじむ(r.Bloom.Async のピラミッドは DOF 前の HDR から積むため
+		//      ボケたり流れたりしない。Bloom 前なので発光する粒はにじむ(r.Bloom.Async 1 のピラミッドは DOF 前の HDR から積むため
 		//      async 時は層の輝点はブルームに乗らない)。層は Translucent 段が PT 無効のときだけ作る。 ----
 		if (separateTranslucency.IsValid())
 		{
 			sceneColor = _separateTranslucencyComposite->AddPass(graph, sceneColor, separateTranslucency, ctx.width, ctx.height);
 		}
 
-		// ---- Bloom: TAA 後(テンポラルに安定した HDR)へ。トーンマップ前=線形色。r.Bloom 0 は解決側で strength 0 に畳み込み済み。 ----
-		// 自動露出 / ローカル露出は **bloom 合成前**を計測する(PreBloomSceneColor)。ブルームは輝点の周辺に偏って乗るので、
-		// 合成後を測ると露出がブルーム量に、ブルーム量が露出に依存するフィードバックになり、適応が揺れる。
-		const RGTextureHandle preBloomSceneColor{ sceneColor };
-		if (bloomAsync)
+		// ---- Bloom: TAA 後(テンポラルに安定した HDR)から。トーンマップ前 = 線形色。r.Bloom 0 は解決側で strength 0 に畳み込み済み。
+		//      ここで作るのはピラミッドだけで、シーンカラーへは混ぜない(合成はトーンマップのパス)。自動露出 / ローカル露出は
+		//      シーンカラーを測るので、ブルーム量と露出が互いに依存して適応が揺れることがない。----
+		if (bloomActive && !bloomAsync)
 		{
-			sceneColor = _bloomPass->AddCompositePass(graph, sceneColor, bloomPyramid, view, bloom); // ピラミッドは上で async 済み
-		}
-		else if (bloomActive)
-		{
-			sceneColor = _bloomPass->AddPass(graph, sceneColor, view, bloom);
+			bloom = _bloomPass->AddPasses(graph, sceneColor, view, bloomParams);
 		}
 		ctx.blackboard.Get<FrameSceneColor>().color = sceneColor;
-		return preBloomSceneColor;
+		return bloom;
 	}
 
 }

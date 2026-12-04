@@ -62,9 +62,9 @@ namespace zen
 			return; // 要求なし = パスを積まない(オンデマンド)
 		}
 		state.hasRequest = false;
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
-		const uint64_t frameIndex{ view.FrameIndex() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
+		const uint64_t frameIndex{ view.GetFrameIndex() };
 		// 出力解像度のピクセル → 内部解像度のピクセル(ID バッファは内部解像度で描く)。
 		const uint32_t requestX{ outputWidth > 0
 			? static_cast<uint32_t>((static_cast<uint64_t>(state.requestX) * width) / outputWidth) : state.requestX };
@@ -125,7 +125,7 @@ namespace zen
 						: rhi::DepthStencilTargetAction::Load_Store, 0.0f);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[pipeline = wireframeLines ? _idWirePipeline : _idPipeline, viewConstantsVa = view.ViewConstants()](
+			[pipeline = wireframeLines ? _idWirePipeline : _idPipeline, viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& /*registry*/, const IdPassData& passData, rhi::CommandContext& commandContext)
 			{
 				if (passData.packets.empty())

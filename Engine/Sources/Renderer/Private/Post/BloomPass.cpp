@@ -38,24 +38,17 @@ namespace zen
 		};
 		_downsamplePipeline = makeComputePipeline("CsBloomDownsample", u8"BloomDownsamplePipeline");
 		_upsamplePipeline = makeComputePipeline("CsBloomUpsample", u8"BloomUpsamplePipeline");
-		_compositePipeline = makeComputePipeline("CsBloomComposite", u8"BloomCompositePipeline");
 	}
 
 	BloomPass::~BloomPass()
 	{
 	}
 
-	RGTextureHandle BloomPass::AddPass(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
+	FrameBloom BloomPass::AddPasses(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
 		const BloomParams& settings)
 	{
-		return AddCompositePass(graph, sceneColor, AddPyramidPasses(graph, sceneColor, view, settings), view, settings);
-	}
-
-	BloomPass::Pyramid BloomPass::AddPyramidPasses(RenderGraph& graph, RGTextureHandle sceneColor, const RenderView& view,
-		const BloomParams& settings)
-	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		if (width < 16 || height < 16)
 		{
 			return {};
@@ -104,11 +97,11 @@ namespace zen
 		struct BloomPassData final
 		{
 			RGTextureSRV source{};  // 読み A
-			RGTextureSRV sourceB{}; // 読み B(up/composite のみ)
+			RGTextureSRV sourceB{}; // 読み B(up のみ)
 			RGTextureUAV target{};  // 書き
 		};
 
-		// CS 1 個ぶんのパスを積む共通ヘルパ(down/up/composite の違いは PSO と定数のみ)。
+		// CS 1 個ぶんのパスを積む共通ヘルパ(down / up の違いは PSO と定数のみ)。
 		const auto addComputePass = [&](const char8_t* name, rhi::PipelineHandle pipeline,
 			RGTextureSRV source, RGTextureSRV sourceB, RGTextureUAV target,
 			uint32_t targetWidth, uint32_t targetHeight, uint32_t karis, float radiusStrength)
@@ -170,57 +163,7 @@ namespace zen
 				mips[i].width, mips[i].height, 0u, settings.radius);
 		}
 
-		return Pyramid{ (mipCount > 1) ? upChain : downChain, true };
-	}
-
-	RGTextureHandle BloomPass::AddCompositePass(RenderGraph& graph, RGTextureHandle sceneColor, const Pyramid& pyramid,
-		const RenderView& view, const BloomParams& settings)
-	{
-		if (!pyramid.valid)
-		{
-			return sceneColor;
-		}
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
-
-		// ---- 合成: scene と bloom 最上段(半解像度)を低強度で混合した新しいシーンカラーを返す。 ----
-		rhi::TextureDesc compositedDesc{};
-		compositedDesc.width = width;
-		compositedDesc.height = height;
-		compositedDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
-		compositedDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const RGTextureHandle composited{ graph.CreateTexture(u8"SceneColorBloom", compositedDesc) };
-
-		struct CompositePassData final
-		{
-			RGTextureSRV scene{};
-			RGTextureSRV bloom{};
-			RGTextureUAV target{};
-		};
-		(void)graph.AddComputePass<CompositePassData>(
-			u8"BloomComposite",
-			[&](ComputePassBuilder& builder, CompositePassData& passData)
-			{
-				passData.scene = builder.Read(graph.CreateSRV(sceneColor));
-				passData.bloom = builder.Read(graph.CreateSRV(pyramid.texture, RGTextureSubresourceRange::Mip(0)));
-				passData.target = builder.Write(graph.CreateUAV(composited));
-			},
-			[device = &_device, pipeline = _compositePipeline, width, height, strength = settings.strength](
-				const RenderGraphRegistry& registry, const CompositePassData& passData, rhi::CommandContext& commandContext)
-			{
-				bloomgen::gBloomCB constants{};
-				constants.sourceIndex = registry.GetSrvIndex(passData.scene);
-				constants.sourceBIndex = registry.GetSrvIndex(passData.bloom);
-				constants.targetUavIndex = registry.GetUavIndex(passData.target);
-				constants.karisAverage = 0u;
-				constants.targetInvSize = Vector2f{ 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height) };
-				constants.targetSize[0] = width;
-				constants.targetSize[1] = height;
-				constants.radiusStrength = strength;
-				commandContext.SetPipeline(pipeline);
-				UploadPassConstants(*device, commandContext, constants);
-				commandContext.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-			});
-		return composited;
+		return FrameBloom{ (mipCount > 1) ? upChain : downChain, settings.strength };
 	}
 }
+

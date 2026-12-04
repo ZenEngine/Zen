@@ -250,12 +250,12 @@ namespace zen
 		{
 			Vector3f center{};
 			ComputeHairInstanceBoundingSphere(instance, center, radius);
-			const Vector3f camera{ view.CameraPosition() };
+			const Vector3f camera{ view.GetCameraPosition() };
 			const float dx{ center.GetX() - camera.GetX() };
 			const float dy{ center.GetY() - camera.GetY() };
 			const float dz{ center.GetZ() - camera.GetZ() };
 			nearest = std::sqrt(dx * dx + dy * dy + dz * dz) - radius;
-			pixelsPerUnitAtOne = std::abs(view.ViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.Height()) * 0.5f;
+			pixelsPerUnitAtOne = std::abs(view.GetViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.GetHeight()) * 0.5f;
 		}
 	}
 

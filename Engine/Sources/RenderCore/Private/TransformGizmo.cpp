@@ -136,13 +136,13 @@ namespace zen
 	{
 		GizmoFrameView frameView{};
 		// 描画(ViewConstantsUnjittered)と同じ unjittered 行列でピック/ドラッグを解く(TAA 後のオーバーレイ)。
-		frameView.viewProj = view.UnjitteredViewProj();
-		frameView.invViewProj = view.UnjitteredViewProj().InverseFast();
-		frameView.viewportWidth = static_cast<float>(view.OutputWidth());  // ヒット判定は出力解像度(マウス座標系)
-		frameView.viewportHeight = static_cast<float>(view.OutputHeight());
-		frameView.cameraPos = view.CameraPosition();
-		frameView.cameraForward = view.CameraForward().NormalizedUnsafe();
-		frameView.projScaleY = view.ProjectionScaleY();
+		frameView.viewProj = view.GetUnjitteredViewProj();
+		frameView.invViewProj = view.GetUnjitteredViewProj().InverseFast();
+		frameView.viewportWidth = static_cast<float>(view.GetOutputWidth());  // ヒット判定は出力解像度(マウス座標系)
+		frameView.viewportHeight = static_cast<float>(view.GetOutputHeight());
+		frameView.cameraPos = view.GetCameraPosition();
+		frameView.cameraForward = view.GetCameraForward().NormalizedUnsafe();
+		frameView.projScaleY = view.GetProjectionScaleY();
 		frameView.orthographic = view.IsOrthographic();
 		return frameView;
 	}

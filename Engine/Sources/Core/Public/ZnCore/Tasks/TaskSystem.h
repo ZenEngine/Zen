@@ -78,9 +78,19 @@ namespace zen
 		[[nodiscard]] bool Cancel() const;
 		void OnCompleted(TaskCompletionCallback callback) const;
 
-		// Blocking waits are allowed from external threads for worker tasks.
-		// Worker threads help their own pool while waiting, but they never pump named-thread queues.
-		// Named-thread tasks must be progressed by Pump() or by dependencies/continuations.
+		/**
+		* 完了を待つ。待ち方は「引き取り実行」:
+		* - 相手がワーカー宛てで、キューに入っていて未着手なら、呼び出しスレッドでその場で実行する
+		*   (= ワーカー宛てのタスクは、それを待っているスレッドでも走る。ワーカーの番号には依存しないこと)。
+		* - 前提待ち(LaunchAfter)なら、未着手の前提を先に引き取ってから相手を実行する。
+		* - 別のスレッドが実行中なら、完了まで待つ(ワーカーからでも待ってよい)。
+		* - 待つ間に、相手とその前提以外の仕事は実行しない。
+		*
+		* 次の待ちは CHECK を出して待たずに戻る:
+		* - named thread 宛ての未完了タスク(持ち主が Pump() して進める)。named thread のキューを Pump 中の待ち。
+		* - ワーカーが、誰も実行していない物(未発火の TaskEvent と、その後ろのタスク)を待つ。
+		*   ワーカーが塞がったままになるので、LaunchAfter / OnCompleted で繋ぐこと。
+		*/
 		void Wait() const;
 
 	private:
@@ -88,11 +98,15 @@ namespace zen
 
 		explicit TaskHandle(std::shared_ptr<State> state) noexcept;
 
+		// 未着手なら呼び出しスレッドで実行して true。待たない。
+		[[nodiscard]] bool TryRetract() const;
+
 		std::shared_ptr<State> _state{};
 
 		friend class TaskSystem;
 		friend class TaskContinuation;
 		friend class TaskEvent;
+		friend class TaskGroup;
 	};
 
 	template <typename T>
@@ -292,6 +306,7 @@ namespace zen
 		/**
 		* デバッグ用の単一スレッドモード。true の間、TaskGroup::Launch と ParallelFor は worker へ
 		* fork せず呼び出しスレッドで inline 実行する(データ競合の切り分け・決定的な再現用)。
+		* false のときも、待っているスレッドが未着手の子を引き取って実行することはある(TaskHandle::Wait)。
 		* Launch/LaunchAfter/TaskGraph の挙動は変えない。切替はフレーム境界で行うこと。
 		*/
 		void SetSingleThreaded(bool singleThreaded) noexcept;
@@ -465,6 +480,7 @@ namespace zen
 		void Add(TaskHandle handle);
 
 		// Waits for tasks currently registered in the group. Follows TaskHandle::Wait() rules.
+		// 未着手の分は呼び出しスレッドが引き取って実行する(ワーカー上からでも、子は並列に回る)。
 		void Wait();
 
 		[[nodiscard]] size_t GetTaskCount() const noexcept;
@@ -528,9 +544,10 @@ namespace zen
 				function(begin, end);
 			};
 
-		if (TaskSystem::IsWorkerThread() || tasks.IsSingleThreaded())
+		if (tasks.IsSingleThreaded())
 		{
-			// worker 上(ネスト)または単一スレッドモード(デバッグ)では fork せず inline 実行する。
+			// 単一スレッドモード(デバッグ)では fork せず inline 実行する。
+			// worker 上(ネスト)でも fork する: TaskGroup::Wait が未着手の範囲を呼び出しスレッドで引き取るので並列に回る。
 			for (size_t begin{ 0 }; begin < desc.count; begin += batchSize)
 			{
 				const size_t end{ (begin + batchSize < desc.count) ? begin + batchSize : desc.count };

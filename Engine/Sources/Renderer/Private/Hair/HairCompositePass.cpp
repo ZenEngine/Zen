@@ -21,10 +21,10 @@ namespace zen
 	{
 		// ラスタはジッタ入りの viewProj で描く。現フレームの位置はジッタ無しへ直し、前フレームへは
 		// 「ワールド → ローカル → 前フレームのワールド → 前フレームのクリップ(ジッタ無し)」で戻す。
-		const Matrix44f clipToWorld{ view.ViewProj().InverseFast() };
+		const Matrix44f clipToWorld{ view.GetViewProj().InverseFast() };
 		HairMotion motion{};
-		motion.clipToCurClip = view.UnjitteredViewProj() * clipToWorld;
-		motion.clipToPrevClip = view.PrevViewProj() * prevLocalToWorld * localToWorld.InverseFast() * clipToWorld;
+		motion.clipToCurClip = view.GetUnjitteredViewProj() * clipToWorld;
+		motion.clipToPrevClip = view.GetPrevViewProj() * prevLocalToWorld * localToWorld.InverseFast() * clipToWorld;
 		return motion;
 	}
 
@@ -157,8 +157,8 @@ namespace zen
 			{
 				data.hairDepth = builder.Read(graph.CreateSRV(hairDepth), rhi::PipelineAccess::SrvPixel);
 				data.motion = motion;
-				data.invWidth = 1.0f / static_cast<float>(view.Width());
-				data.invHeight = 1.0f / static_cast<float>(view.Height());
+				data.invWidth = 1.0f / static_cast<float>(view.GetWidth());
+				data.invHeight = 1.0f / static_cast<float>(view.GetHeight());
 				(void)builder.UseColorTarget(graph.CreateRTV(velocity), rhi::RenderTargetAction::Load_Store);
 			},
 			[device = &_device, pipeline = _velocityPipeline, linearize](

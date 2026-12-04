@@ -133,7 +133,7 @@ PostProcessOf(view).Get<BloomParams>()               … ノード。未設定 =
 ```
 
 - CVar(`r.DOF 2` の強制値・`r.Bloom 0`)はノード側にそのまま(Snapshot から取った値のローカルコピーに適用)。同期点へ寄せるのは §6 で。
-- 有効判定は `params.IsActive() && view.Settings().IsShown(flag) && CVar` の 1 つの形に揃える。
+- 有効判定は `params.IsActive() && view.GetSettings().IsShown(flag) && CVar` の 1 つの形に揃える。
 - 画像は不変(Bloom / AutoExposure / Tonemap は既定値、Exposure / DOF / MB は基底 = 今 `RenderViewSettings` に書かれている値)。
 
 ### 5-4. テスト

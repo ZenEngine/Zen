@@ -768,9 +768,9 @@ namespace zen
 		_debugSkipLogged = false;
 
 		// カメラ基底。ビルボードと可視半球法線に使う。
-		const Vector3f cameraRight{ view.CameraRight() };
-		const Vector3f cameraUp{ view.CameraUp() };
-		const Vector3f cameraBack{ CameraBackFromWorldToView(view.WorldToView()) }; // ビュー +Z = 視線の逆
+		const Vector3f cameraRight{ view.GetCameraRight() };
+		const Vector3f cameraUp{ view.GetCameraUp() };
+		const Vector3f cameraBack{ CameraBackFromWorldToView(view.GetWorldToView()) }; // ビュー +Z = 視線の逆
 
 		shadergen::gGiProbeDebugCB constants{};
 		constants.brickMetaIndex = _frameBrickMetaSrv;
@@ -807,7 +807,7 @@ namespace zen
 				passData.depth = builder.UseDepthTarget(graph.CreateDSV(sceneDepth), rhi::DepthStencilTargetAction::Load_Store);
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _debugSpheresPipeline, viewConstantsVa = view.ViewConstants(),
+			[device = &_device, pipeline = _debugSpheresPipeline, viewConstantsVa = view.GetViewConstants(),
 				constants, probeCount = drawProbeCount](
 				const RenderGraphRegistry&, const ProbeDebugPassData&, rhi::CommandContext& commandContext)
 			{

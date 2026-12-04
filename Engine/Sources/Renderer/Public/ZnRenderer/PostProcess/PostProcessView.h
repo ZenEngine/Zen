@@ -10,7 +10,7 @@ namespace zen
 	*/
 	[[nodiscard]] inline const PostProcessSnapshot& PostProcessOf(const RenderView& view) noexcept
 	{
-		const PostProcessSnapshot* snapshot{ view.PostProcessOrNull() };
+		const PostProcessSnapshot* snapshot{ view.GetPostProcessOrNull() };
 		return snapshot != nullptr ? *snapshot : PostProcessSnapshot::Defaults();
 	}
 }

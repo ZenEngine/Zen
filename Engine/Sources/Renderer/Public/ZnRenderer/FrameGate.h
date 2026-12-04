@@ -5,7 +5,7 @@ namespace zen
 {
 	/**
 	* 「フレームに 1 回」ゲート(海洋/地形の cut・GPU パスがビューポート数に依らず 1 回だけ走るため)。
-	* 入力は各 ViewportContext の FrameCount(= view.FrameIndex())で、コンテキストごとに値が違う
+	* 入力は各 ViewportContext の FrameCount(= view.GetFrameIndex())で、コンテキストごとに値が違う
 	* (生成時期がばらばら)が、どれも毎フレーム +1 だけ進む。この性質だけを使って新フレームを検出する:
 	*   - 今フレームで見た値の集合 S を持つ。呼び出し値 c について
 	*     c ∈ S      → 同フレームの再呼び出し(別ペインの同一 view 等)= skip

@@ -196,7 +196,7 @@ namespace zen::test
 					view.SetViewTransforms(Matrix44f::Identity, Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, kNear));
 					// b1(PerView)。太陽の影の距離フェードが視点位置を読む(このテストは影なしだが、束縛は要る)。
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
+					perView.viewProj = view.GetViewProj();
 					perView.cameraWorldPos = Vector3f{ 0.0f, 0.0f, 0.0f };
 					const rhi::TransientAllocation viewConstants{ _device->AllocateTransient(sizeof(PerViewConstants), 256) };
 					std::memcpy(viewConstants.cpuAddress, &perView, sizeof(PerViewConstants));

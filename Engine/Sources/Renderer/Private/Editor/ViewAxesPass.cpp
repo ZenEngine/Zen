@@ -172,15 +172,15 @@ namespace zen
 
 	RGTextureHandle ViewAxesPass::AddPass(RenderGraph& graph, RGTextureHandle ldrColor, RenderView& view)
 	{
-		const float width{ static_cast<float>(view.OutputWidth()) };  // 右上配置は出力解像度
-		const float height{ static_cast<float>(view.OutputHeight()) };
+		const float width{ static_cast<float>(view.GetOutputWidth()) };  // 右上配置は出力解像度
+		const float height{ static_cast<float>(view.GetOutputHeight()) };
 
 		// 2D 配置はヒットテスト(viewport client)と共有の純関数が単一の真実。
 		// ワールド軸のビュー空間像 = WorldToView 回転部の列 i(列優先格納)。
 		// カメラは右手系 -Z 前方なので、ビュー空間 z > 0 が「手前(視点側)」。
 		const auto columnXyz = [&view](const int32_t i) noexcept
 		{
-			const Vector4f c{ view.WorldToView().GetColumn(i) };
+			const Vector4f c{ view.GetWorldToView().GetColumn(i) };
 			return Vector3f{ c.GetX(), c.GetY(), c.GetZ() };
 		};
 		const Vector3f axisView[3]{ columnXyz(0), columnXyz(1), columnXyz(2) };
@@ -193,7 +193,7 @@ namespace zen
 		const float centerY{ layout.centerY };
 
 		// ホバー(viewport client が入力で書く)。軸円 = 強調、ウィジェット内 = 背景円でドラッグ可を示す。
-		const int32_t hover{ GetViewAxesHover(view.ViewId()) };
+		const int32_t hover{ GetViewAxesHover(view.GetViewId()) };
 
 		// 奥から手前へ描く(painter's)。
 		ViewAxesLayout::Circle axes[6];

@@ -21,11 +21,11 @@ namespace ZenEditor.Tests
             var curve = new SplineCurveEval(new[] { P(0, 0, 0), P(4, 0, 0) }, false);
             Assert.Equal(1, curve.NumSegments);
             Assert.Equal(4.0f, curve.Length, 3);
-            Vector3 mid = curve.Position(0.5f);
+            Vector3 mid = curve.GetPositionAtKey(0.5f);
             Assert.Equal(2.0f, mid.X, 3);
             Assert.Equal(0.0f, mid.Y, 3);
-            Assert.Equal(0.5f, curve.KeyAtDistance(2.0f), 3);
-            Assert.Equal(4.0f, curve.Tangent(0.25f).X, 3); // dP/dkey = 区間長
+            Assert.Equal(0.5f, curve.GetKeyAtDistance(2.0f), 3);
+            Assert.Equal(4.0f, curve.GetTangentAtKey(0.25f).X, 3); // dP/dkey = 区間長
         }
 
         [Fact]
@@ -33,7 +33,7 @@ namespace ZenEditor.Tests
         {
             // 内側の点の接線 = (next − prev) / 2。区間 0→1 の中点は Hermite で prev/next に引かれる。
             var curve = new SplineCurveEval(new[] { P(0, 0, 0), P(1, 0, 1), P(2, 0, 0) }, false);
-            Vector3 mid = curve.Position(0.5f);
+            Vector3 mid = curve.GetPositionAtKey(0.5f);
             // 対称形なので x はちょうど 0.5、z は直線補間(0.5)より高い(曲線が外へ膨らむ)。
             Assert.Equal(0.5f, mid.X, 3);
             Assert.True(mid.Z > 0.5f, $"z={mid.Z}");
@@ -45,10 +45,10 @@ namespace ZenEditor.Tests
             var curve = new SplineCurveEval(new[] { P(0, 0, 0, SplinePointKind.Linear), P(2, 0, 0, SplinePointKind.Constant), P(2, 0, 3) }, false);
             Assert.Equal(2, curve.NumSegments);
             Assert.Equal(2.0f, curve.Length, 3); // Constant 区間は長さ 0
-            Assert.Equal(1.0f, curve.Position(0.5f).X, 3);
-            Assert.Equal(2.0f, curve.Position(1.5f).X, 3); // 点 1 に留まる
-            Assert.Equal(0.0f, curve.Position(1.5f).Z, 3);
-            Assert.Equal(3.0f, curve.Position(2.0f).Z, 3); // 終端は次の点
+            Assert.Equal(1.0f, curve.GetPositionAtKey(0.5f).X, 3);
+            Assert.Equal(2.0f, curve.GetPositionAtKey(1.5f).X, 3); // 点 1 に留まる
+            Assert.Equal(0.0f, curve.GetPositionAtKey(1.5f).Z, 3);
+            Assert.Equal(3.0f, curve.GetPositionAtKey(2.0f).Z, 3); // 終端は次の点
         }
 
         [Fact]
@@ -57,7 +57,7 @@ namespace ZenEditor.Tests
             var curve = new SplineCurveEval(new[] { P(0, 0, 0, SplinePointKind.Linear), P(2, 0, 0, SplinePointKind.Linear), P(2, 0, 2, SplinePointKind.Linear), P(0, 0, 2, SplinePointKind.Linear) }, true);
             Assert.Equal(4, curve.NumSegments);
             Assert.Equal(8.0f, curve.Length, 3);
-            Vector3 back = curve.Position(3.5f);
+            Vector3 back = curve.GetPositionAtKey(3.5f);
             Assert.Equal(0.0f, back.X, 3);
             Assert.Equal(1.0f, back.Z, 3);
             List<Vector3> polyline = curve.Polyline(1.0f);

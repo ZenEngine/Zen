@@ -108,7 +108,7 @@ namespace zen
 			frame.state.taaAccumulationHistory, settings);
 	}
 
-	FrameExposure AddExposure(RenderFrame& frame, AutoExposurePass& pass, const RGTextureHandle preBloomSceneColor)
+	FrameExposure AddExposure(RenderFrame& frame, AutoExposurePass& pass)
 	{
 		// 露出は ExposureParams の 1 グループ。値は解決済み(r.AutoExposure=0 の Manual 強制 / r.AutoExposure.Compensation の
 		// 加算も同期点で適用済み = ApplyDevelopmentPostProcessOverrides)。ここは CVar を見ない。
@@ -121,29 +121,28 @@ namespace zen
 			return result;
 		}
 		// カメラカット/シーン差し替え(履歴世代の変化)では適応をやり直す(色履歴と同じ世代で一括無効化)。
-		frame.state.ResetAutoExposureIfEpochChanged(frame.view.TemporalEpoch());
-		// 測光は Bloom 合成前の HDR(ブルームは輝点周辺に偏るので、合成後を測ると露出とブルーム量が相互依存して揺れる)。
-		// 無い分岐(バッファ可視化 = ポストを積まないモード)は sceneColor を測る。
-		const RGTextureHandle meteringColor{ preBloomSceneColor.IsValid() ? preBloomSceneColor : frame.blackboard.Get<FrameSceneColor>().color };
+		frame.state.ResetAutoExposureIfEpochChanged(frame.view.GetTemporalEpoch());
+		// 測光はシーンカラー = Bloom を含まない HDR(Bloom の合成はトーンマップのパス。ブルームは輝点周辺に偏るので、
+		// 合成後を測ると露出とブルーム量が相互依存して揺れる)。
+		const RGTextureHandle meteringColor{ frame.blackboard.Get<FrameSceneColor>().color };
 		result.autoState = pass.AddPasses(frame.graph, meteringColor, frame.state.autoExposure, exposure,
 			RealTimeSeconds()); // 適応の経過時間 = 実時間の差(一時停止中も撮影の待ち合わせ中も進む)
 		return result;
 	}
 
-	FrameLocalExposure AddLocalExposure(RenderFrame& frame, LocalExposurePass& pass, const FrameExposure& exposure,
-		const RGTextureHandle preBloomSceneColor)
+	FrameLocalExposure AddLocalExposure(RenderFrame& frame, LocalExposurePass& pass, const FrameExposure& exposure)
 	{
 		// 値は解決済み(r.LocalExposure も同期点で畳み込み済み = ApplyDevelopmentPostProcessOverrides)。範囲と有限値はここで保証する。
 		const PostProcessSnapshot& postProcess{ PostProcessOf(frame.view) };
 		const LocalExposureParams params{ postProcess.Get<LocalExposureParams>().Sanitized() };
-		if (!params.IsActive() || !frame.view.Settings().IsShown(ShowFlags::PostProcessing) || frame.view.Settings().showGiProbes)
+		if (!params.IsActive() || !frame.view.GetSettings().IsShown(ShowFlags::PostProcessing) || frame.view.GetSettings().showGiProbes)
 		{
 			return {}; // 無効 = Tonemap は従来どおり(追加の読みもしない)
 		}
 		const ExposureParams& exposureParams{ postProcess.Get<ExposureParams>() };
-		// 測光と同じ色(Bloom 合成前)からグリッドを作る。適用側(Tonemap)は Bloom 後の色を読むが、ガイドは log 輝度なので
-		// 低強度のブルームの差は格子の補間に埋もれる。
-		const RGTextureHandle sceneColor{ preBloomSceneColor.IsValid() ? preBloomSceneColor : frame.blackboard.Get<FrameSceneColor>().color };
+		// 測光と同じ色(Bloom を含まないシーンカラー)からグリッドを作る。適用側(Tonemap)は Bloom を混ぜた後の色をガイドに読むが、
+		// ガイドは log 輝度なので低強度のブルームの差は格子の補間に埋もれる。
+		const RGTextureHandle sceneColor{ frame.blackboard.Get<FrameSceneColor>().color };
 
 		LocalExposureGridInputs inputs{};
 		inputs.sceneColor = sceneColor;
@@ -205,20 +204,20 @@ namespace zen
 		// 寄与しないパス(ライティング/スカイ/トーンマップ等)は RenderGraph の参照カウントで自動カリングされる。
 		// 表示の真実は **per-view** の ViewMode(ViewportContext 所有→view へ毎フレームコピー)ただ一つ。
 		// どの viewport(メイン/プレビュー/サムネイル)も自分の設定にだけ従う。
-		const int32_t debugViewValue{ DebugViewValueFromViewMode(view.Settings().viewMode) };
+		const int32_t debugViewValue{ DebugViewValueFromViewMode(view.GetSettings().viewMode) };
 		if (debugViewValue <= static_cast<int32_t>(DebugViewMode::None) || debugViewValue >= static_cast<int32_t>(DebugViewMode::Count))
 		{
 			return; // 可視化なし(finalColor は無効のまま = Render が sceneColor を返す)
 		}
 		const DebugViewMode debugMode{ static_cast<DebugViewMode>(debugViewValue) };
 		// 深度線形化用の near は射影行列(PerspectiveInfiniteReverseRh)の列3 z 成分。
-		const float nearPlane{ view.ViewToClip().GetColumn(3).GetZ() };
+		const float nearPlane{ view.GetViewToClip().GetColumn(3).GetZ() };
 		DebugViewInputs inputs{};
 		// 地形 WorldData ビュー(38): 最初の地形の層を viewport.terrainworlddata のスロットで表示する。
 		if (scene != nullptr && debugMode == DebugViewMode::TerrainWorldData)
 		{
 			inputs.terrainWorldData = scene->GetTerrainFeature().FirstWorldData();
-			inputs.terrainWorldDataSlot = (std::min)(static_cast<uint32_t>(frame.view.Settings().terrainWorldDataSlot), kTerrainRenderWorldDataSlotCount - 1u);
+			inputs.terrainWorldDataSlot = (std::min)(static_cast<uint32_t>(frame.view.GetSettings().terrainWorldDataSlot), kTerrainRenderWorldDataSlotCount - 1u);
 		}
 		inputs.albedo = gbuffer.baseColor;
 		inputs.normal = gbuffer.normal;
@@ -287,7 +286,7 @@ namespace zen
 		inputs.meshletCounters = meshletCull.counters;
 		inputs.meshletDispatchArgs = meshletCull.meshDispatchArgs;
 		inputs.meshletVisibleList = meshletCull.visibleList;
-		if (frame.view.Settings().occlusionDebug != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
+		if (frame.view.GetSettings().occlusionDebug != 0) { inputs.meshletOccludedFlags = meshletCull.occludedFlags; }
 		inputs.meshletSlotClass = meshletCull.slotClass; // hybrid のときだけ有効
 		inputs.swRasterAll = meshletCullData.swRasterAll;
 		inputs.overdraw = gbufferData.overdrawBuffer;           // Overdraw モードのときだけラスタが計上している
@@ -329,7 +328,7 @@ namespace zen
 	}
 
 	void AddTonemap(RenderFrame& frame, TonemapPass& pass, const FrameOutputColor& outputColor, const FrameExposure& exposure,
-		const FrameLocalExposure& localExposure)
+		const FrameLocalExposure& localExposure, const FrameBloom& bloom)
 	{
 		FrameFinalOutput& finalOutput{ frame.blackboard.Create<FrameFinalOutput>() };
 		RenderGraph& graph{ frame.graph };
@@ -337,9 +336,10 @@ namespace zen
 		const uint32_t height{ frame.outputHeight };
 		// ローカル露出は有効なときだけ渡す(無効 = 従来どおり)。
 		const FrameLocalExposure* const localExposureOrNull{ localExposure.IsValid() ? &localExposure : nullptr };
-		// トーンマップ直前の見た目(グレード・ビネット・色収差)= view の解決済みポストプロセス(Docs/Design/ColorGrading.md)。
+		// 演算子と、トーンマップ直前の見た目(グレード・ビネット・色収差)= view の解決済みポストプロセス(Docs/Design/ColorGrading.md)。
 		const PostProcessSnapshot& postProcess{ PostProcessOf(frame.view) };
 		TonemapLook look{};
+		look.tonemap = postProcess.Get<TonemapParams>();
 		look.grading = postProcess.Get<ColorGradingParams>();
 		look.vignette = postProcess.Get<VignetteParams>();
 		look.chromaticAberration = postProcess.Get<ChromaticAberrationParams>();
@@ -352,14 +352,14 @@ namespace zen
 			OutputDitherSettings dither{};
 			dither.enabled = GCVarOutputDither.Get() != 0;
 			dither.animate = GCVarOutputDitherAnimate.Get();
-			dither.frameIndex = frame.view.FrameIndex();
+			dither.frameIndex = frame.view.GetFrameIndex();
 			finalOutput.color = pass.AddPass(graph, outputColor.color, width, height, exposure.autoState, exposure.manualExposure,
-				frame.view.Settings().screenFade, localExposureOrNull, look, LdrOutputFormat(display), dither);
+				frame.view.GetSettings().screenFade, localExposureOrNull, look, LdrOutputFormat(display), dither, bloom);
 			return;
 		}
 		// HDR 表示(HdrOutput.md §3): シーン = 表示リニア(hdrOutputColor)、finalColor = その上に重ねる SDR の層(透明でクリア)。
 		finalOutput.hdrColor = pass.AddPassHdr(graph, outputColor.color, width, height, exposure.autoState,
-			exposure.manualExposure, frame.view.Settings().screenFade, display.peakNits, localExposureOrNull, look);
+			exposure.manualExposure, frame.view.GetSettings().screenFade, display.peakNits, localExposureOrNull, look, bloom);
 		finalOutput.color = TonemapPass::AddTransparentOverlayLayer(graph, width, height);
 	}
 

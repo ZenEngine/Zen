@@ -41,6 +41,7 @@ namespace zen
 		CVarFloat GCloudSunGridExtentKm{ u8"r.VolumetricClouds.SunGridKm", 24.0f, u8"密度グリッドの XY 1 辺 km" };
 		CVarInt GCloudSunGridSlices{ u8"r.VolumetricClouds.SunGridSlices", 2, u8"1 フレームに更新するスライス数(32 スライス。2 = 16 フレーム償却)" };
 		CVarFloat GCloudCoarseStep{ u8"r.VolumetricClouds.CoarseStep", 1.0f, u8"粗/細ステップの粗倍率(1=無効)。2022 型は dp 判定が安価で実測では逆効果" };
+		CVarInt GCloudStepModel{ u8"r.VolumetricClouds.StepModel", 0, u8"雲の中の歩幅 0=2022 年の式 + ステップ数の予算 1=2023 年の式(max(1 m, sqrt(距離) × 0.08)。ステップ数が数倍〜十数倍。確認用)" };
 		CVarInt GCloudNoiseSet{ u8"r.VolumetricClouds.NoiseSet", 0, u8"3D ノイズ 0=2022(Perlin-Worley+Worley) 1=2023(Alligator)。変更で再ベイク" };
 		CVarFloat GCloudNdfWarpTiles{ u8"r.VolumetricClouds.NdfWarpTiles", 0.25f, u8"NDF の繰り返しを崩す読み位置のずらし量(タイルの割合。0.25 = 4km)。0 = ずらさない(Influence NDF を狙った位置に置いて確かめるとき)" };
 		CVarInt GCloudShapeOnly{ u8"r.VolumetricClouds.ShapeOnly", 0, u8"1 = 3D ノイズを掛ける前の形(dimensional profile)を通常の照明で描く。照明用の密度にも同じく効く(2022 p35 と見比べる用)" };
@@ -48,7 +49,6 @@ namespace zen
 		CVarInt GCloudDensityModel{ u8"r.VolumetricClouds.DensityModel", 0, u8"雲の密度の式 0=Forbidden West(2022 の Vertical Profile) 1=前作 Horizon Zero Dawn(2017: remap を 2 段・雲の地図は RGB・雲層の高さは一定)" };
 		CVarInt GCloudMapCoverage{ u8"r.VolumetricClouds.CloudMapCoverage", 0, u8"DensityModel 1 のときだけ: 被覆に使う地図のチャンネル 0=Perlin(つながった雲。2017 p57) 1=Perlin-Worley(離れた島。2017 p58)" };
 		CVarInt GCloudPreviousLightModel{ u8"r.VolumetricClouds.PreviousLightModel", 1, u8"DensityModel 1 のときだけ: 太陽光の式 0=GPU Pro 7(Beer × powdered sugar × HG 0.2) 1=2017 年の講演(減衰 2 本の max × in-scatter probability × HG 0.6)" };
-		CVarFloat GCloudDetailNoiseScale{ u8"r.VolumetricClouds.DetailNoiseScale", 6.0f, u8"DensityModel 1 のときだけ: 高周波の 3D ノイズ(32^3)の周波数 1/km(資料に値は無い)" };
 		CVarFloat GCloudNdfEvolutionStep{ u8"r.VolumetricClouds.NdfEvolutionStep", 0.1f, u8"NDF 生成器を再生成する進化時間の刻み(秒)。入力(天候/Influence/進化時間)が変わらない限り再生成しない" };
 	}
 
@@ -255,20 +255,20 @@ namespace zen
 		// 周期の剰余は double の時刻から取る(float にしてから剰余を取っても、失った精度は戻らない。
 		// Docs/Design/GameTime.md §4.3)。時刻はビューが映すシーンの時計(PlayPause.md §7.2)。
 		const double wrapSeconds{ 3600.0 * 24.0 };
-		const float timeSeconds{ static_cast<float>(std::fmod((std::max)(view.TimeSecondsPrecise(), 0.0), wrapSeconds)) };
-		if (view.FrameIndex() != _prevFrameIndex)
+		const float timeSeconds{ static_cast<float>(std::fmod((std::max)(view.GetTimeSecondsPrecise(), 0.0), wrapSeconds)) };
+		if (view.GetFrameIndex() != _prevFrameIndex)
 		{
 			// 履歴の世代が変わった(シーン差し替え・リサイズ・カメラカット)フレームは、前の時刻との差を取らない
 			// (別のシーンの時計との差になり得る)。
-			const bool sameHistory{ view.TemporalEpoch() == _prevTemporalEpoch };
+			const bool sameHistory{ view.GetTemporalEpoch() == _prevTemporalEpoch };
 			_frameDtSeconds = (_prevTimeSeconds >= 0.0f && sameHistory)
 				? std::clamp(timeSeconds - _prevTimeSeconds, 0.0f, 0.1f) : 0.0f;
 			_prevTimeSeconds = timeSeconds;
-			_prevTemporalEpoch = view.TemporalEpoch();
-			_prevFrameIndex = view.FrameIndex();
+			_prevTemporalEpoch = view.GetTemporalEpoch();
+			_prevFrameIndex = view.GetFrameIndex();
 			// 履歴無効化 pending は「最初に捨てたフレーム」を記録し、そのフレームが過ぎてから下ろす(全ビューが 1 回ずつ捨てる)。
 			// 旧実装はここで無条件に下ろしていたため、ApplySceneParams → 最初の BuildFrameConstants で消え、resolve に届かなかった。
-			if (_historyInvalidatePending && _historyInvalidateArmedFrame != ~0ull && view.FrameIndex() > _historyInvalidateArmedFrame)
+			if (_historyInvalidatePending && _historyInvalidateArmedFrame != ~0ull && view.GetFrameIndex() > _historyInvalidateArmedFrame)
 			{
 				_historyInvalidatePending = false;
 				_historyInvalidateArmedFrame = ~0ull;
@@ -373,11 +373,11 @@ namespace zen
 		// unjittered を使う。4x4 の時間再構成は各サブ画素を「別フレーム」で確定するので、TAA ジッタ入りだと
 		// 位相ごとに別のサブ画素ずれが固定され、地平線帯(縦方向の勾配が急)で 2x2 市松として残る
 		// (計測: 位相平均 136〜147、r.AA 0 で消失)。再構成側の再投影も unjittered 規約(prevViewProj)。
-		const Matrix44f skyInvViewProj{ skyFromWorld * view.UnjitteredViewProj().InverseFast() };
+		const Matrix44f skyInvViewProj{ skyFromWorld * view.GetUnjitteredViewProj().InverseFast() };
 		static_assert(sizeof(Matrix44f) == 4 * sizeof(Vector4f));
 		std::memcpy(&clouds.skyInvViewProjCol0, &skyInvViewProj, sizeof(Matrix44f));
 
-		const Vector3f cameraPosWs{ view.CameraPosition() };
+		const Vector3f cameraPosWs{ view.GetCameraPosition() };
 		clouds.cameraPosKm = Vector3f{
 			cameraPosWs.GetX() * km,
 			-cameraPosWs.GetZ() * km,
@@ -402,12 +402,12 @@ namespace zen
 		out.sunDirectionWs = NormalizeCloudSunDirection(Vector3f{ sunWorld[0], sunWorld[1], sunWorld[2] });
 		clouds.sunDirection = Vector3f{ out.sunDirectionWs.GetX(), -out.sunDirectionWs.GetZ(), out.sunDirectionWs.GetY() };
 		out.cameraPosWs = cameraPosWs;
-		out.cameraForwardWs = CameraBackFromWorldToView(view.WorldToView()).NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
+		out.cameraForwardWs = CameraBackFromWorldToView(view.GetWorldToView()).NormalizedUnsafe(); // view の Z 軸(符号は問わない: 前後比較のみ)
 		clouds.sunIlluminance = Vector3f{ sunIlluminance[0], sunIlluminance[1], sunIlluminance[2] };
 
 		clouds.layerMinKm = s.layerMinKm;
 		clouds.layerMaxKm = s.layerMaxKm;
-		clouds.screenResolution = Vector2f{ static_cast<float>(view.Width()), static_cast<float>(view.Height()) };
+		clouds.screenResolution = Vector2f{ static_cast<float>(view.GetWidth()), static_cast<float>(view.GetHeight()) };
 		clouds.cirrusAltitudeKm = s.cirrusAltitudeKm;
 		clouds.ndfExtentKm = s.ndfExtentKm;
 		clouds.ndfTexelKm = s.ndfExtentKm / static_cast<float>(kNdfResolution);
@@ -433,7 +433,7 @@ namespace zen
 		clouds.ambientStrength = s.ambientStrength;
 		clouds.groundAlbedo = s.groundAlbedo;
 		clouds.lightEnergyScale = s.lightEnergyScale;
-		clouds.baseNoiseIndex = _baseNoiseSrv;
+		clouds.baseNoiseIndex = _baseNoiseOverrideSrv != 0xFFFFFFFFu ? _baseNoiseOverrideSrv : _baseNoiseSrv;
 		clouds.ndfAIndex = _ndfASrv[_ndfRead];
 		clouds.ndfBIndex = _ndfBSrv[_ndfRead];
 		clouds.vpLutIndex = _vpLutSrv;
@@ -467,8 +467,10 @@ namespace zen
 		clouds.densityModel = GCloudDensityModel.Get() != 0 ? 1u : 0u;
 		clouds.detailNoiseIndex = _detailNoiseSrv;
 		clouds.cloudMapCoverage = GCloudMapCoverage.Get() != 0 ? 1u : 0u;
-		clouds.detailNoiseScale = (std::max)(GCloudDetailNoiseScale.Get(), 0.01f);
+		clouds.detailNoiseScale = (std::max)(s.detailNoiseScale, 0.01f);
 		clouds.previousLightModel = GCloudPreviousLightModel.Get() != 0 ? 1.0f : 0.0f;
+		clouds.noiseSet = GCloudNoiseSet.Get() != 0 ? 1u : 0u;
+		clouds.stepModel = GCloudStepModel.Get() != 0 ? 1.0f : 0.0f;
 		clouds.sunGridIndex = rhi::InvalidBindlessIndex; // AddSunGridPass(メインパスのみ)が充填
 		clouds.sunGridValid = 0;
 	}
@@ -493,12 +495,12 @@ namespace zen
 	{
 		// import はグラフごと(RenderGraph のハンドルはグラフ内の index。複数窓 = 同フレームに複数グラフ)。
 		// 再生成/周回の判断はフレーム 1 回(最初のグラフが担い、後続グラフは import だけ)。
-		const bool newFrame{ _ndfDecisionFrameIndex != view.FrameIndex() };
-		if (!newFrame && _ndfImportGraph == &graph && _ndfImportFrameIndex == view.FrameIndex())
+		const bool newFrame{ _ndfDecisionFrameIndex != view.GetFrameIndex() };
+		if (!newFrame && _ndfImportGraph == &graph && _ndfImportFrameIndex == view.GetFrameIndex())
 		{
 			return;
 		}
-		_ndfImportFrameIndex = view.FrameIndex();
+		_ndfImportFrameIndex = view.GetFrameIndex();
 		_ndfImportGraph = &graph;
 		for (uint32_t i{ 0 }; i < 2; ++i)
 		{
@@ -513,7 +515,7 @@ namespace zen
 		{
 			return; // 同フレームの別グラフ: 生成済み(先行グラフが実行済み)の NDF を読むだけ
 		}
-		_ndfDecisionFrameIndex = view.FrameIndex();
+		_ndfDecisionFrameIndex = view.GetFrameIndex();
 
 		// 太陽グリッドの周回制御はここ(AddSunGridPass より前)で 1 フレーム 1 回決める。再開始が今フレーム起こるなら
 		// 周回頭 = NDF を再生成してよいフレームなので、判定を AddSunGridPass に置くと「古い NDF で新周回を開始」になる。
@@ -563,7 +565,7 @@ namespace zen
 			const uint32_t target{ update.target };
 			_lastNdfInputs = inputs;
 			_ndfEverGenerated = true;
-			_ndfFrameIndex = view.FrameIndex();
+			_ndfFrameIndex = view.GetFrameIndex();
 			_ndfLatest = target;
 			AddNdfGeneratePass(graph, fc, target);
 			AddNdfMipPasses(graph, target);
@@ -707,8 +709,8 @@ namespace zen
 		}
 		const uint32_t write{ _sunGridWriteIndex };
 		// 周回のやり直し判定は EnsureNdf(同フレーム・先行)が済ませている(NDF 再生成と同じ判断を共有するため)。
-		const bool writeThisFrame{ _sunGridFrameIndex != view.FrameIndex() };
-		_sunGridFrameIndex = view.FrameIndex();
+		const bool writeThisFrame{ _sunGridFrameIndex != view.GetFrameIndex() };
+		_sunGridFrameIndex = view.GetFrameIndex();
 		if (writeThisFrame && _sunGridSliceCursor == 0)
 		{
 			// 新しい周回: 定数のスナップショット(太陽方向/風/NDF/層/消散)を固定し、全スライスを同じ条件で生成する
@@ -982,8 +984,8 @@ namespace zen
 		clouds.skyIrradianceShIndex = skyIrradianceShSrv;
 
 		// ---- 1) レイマーチ(1/divisor 解像度) ----
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		const int32_t divisorCvar{ GCloudResolutionDivisor.Get() };
 		const uint32_t divisor{ divisorCvar >= 4 ? 4u : (divisorCvar >= 2 ? 2u : 1u) };
 		const uint32_t marchWidth{ (width + divisor - 1) / divisor };
@@ -994,7 +996,7 @@ namespace zen
 		// 4 画素周期の格子状の点になる。周回の中では全画素を 1 回ずつ担当する(奇数倍 + ずらしは 2 の冪の上で全単射)。
 		{
 			const uint32_t cycleLength{ divisor * divisor };
-			const uint32_t frameIndex{ static_cast<uint32_t>(view.FrameIndex()) };
+			const uint32_t frameIndex{ static_cast<uint32_t>(view.GetFrameIndex()) };
 			const uint32_t slot{ frameIndex % cycleLength };
 			uint32_t cycleHash{ (frameIndex / cycleLength) * 747796405u + 2891336453u };
 			cycleHash = ((cycleHash >> ((cycleHash >> 28u) + 4u)) ^ cycleHash) * 277803737u;
@@ -1047,7 +1049,7 @@ namespace zen
 				passData.scattering = builder.UseColorTarget(graph.CreateRTV(scattering), rhi::RenderTargetAction::Clear_Store);
 				passData.distance = builder.UseColorTarget(graph.CreateRTV(cloudDistance), rhi::RenderTargetAction::Clear_Store);
 			},
-			[device = &_device, pipeline = _rayMarchingPipeline, clouds, viewConstantsVa = view.ViewConstants()](
+			[device = &_device, pipeline = _rayMarchingPipeline, clouds, viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& registry, const CloudRayMarchPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudRayMarchingConstantsCB constants{};
@@ -1080,7 +1082,7 @@ namespace zen
 			viewDistanceHistory.Invalidate();
 			if (_historyInvalidatePending && _historyInvalidateArmedFrame == ~0ull)
 			{
-				_historyInvalidateArmedFrame = view.FrameIndex();
+				_historyInvalidateArmedFrame = view.GetFrameIndex();
 			}
 		}
 		// カメラカット検出(テレポート/シネマティック/エディタ視点切替): 1 フレームで位置が大きく飛ぶか
@@ -1100,7 +1102,7 @@ namespace zen
 			}
 			if (slot == nullptr) { slot = &_prevCameras[0]; }
 			const Vector3f forwardWs{ fc.cameraForwardWs };
-			const float projScaleY{ view.ProjectionScaleY() }; // 1/tan(fovY/2)。FOV 変更(ズーム/シネマティック)もカット扱い
+			const float projScaleY{ view.GetProjectionScaleY() }; // 1/tan(fovY/2)。FOV 変更(ズーム/シネマティック)もカット扱い
 			if (slot->valid && slot->key == static_cast<const void*>(&viewHistory))
 			{
 				const float jumpWorld{ (fc.cameraPosWs - slot->positionWs).Length() };
@@ -1124,10 +1126,10 @@ namespace zen
 		historyDesc.height = height;
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles hist{ history.Import(graph, historyDesc, view.HistoryKey()) };
+		const HistoryTextureHandles hist{ history.Import(graph, historyDesc, view.GetHistoryKey()) };
 		rhi::TextureDesc distanceHistoryDesc{ historyDesc };
 		distanceHistoryDesc.format = rhi::TextureFormat::R16G16_Float; // x=代表距離 km(負=遮蔽) y=収束度(0=フォールバック直後 … 1=確定)
-		const HistoryTextureHandles distHist{ viewDistanceHistory.Import(graph, distanceHistoryDesc, view.HistoryKey()) };
+		const HistoryTextureHandles distHist{ viewDistanceHistory.Import(graph, distanceHistoryDesc, view.GetHistoryKey()) };
 
 		struct CloudResolvePassData
 		{
@@ -1158,7 +1160,7 @@ namespace zen
 				subPixelIndex = clouds.subPixelIndex, windDeltaWorld,
 				historyValid = hist.valid && distHist.valid, blend = s.temporalBlend, km,
 				farFilterStartKm = s.farFilterStartKm, farFilterRangeKm = s.farFilterRangeKm, farFilterStrength = s.farFilterStrength,
-				viewConstantsVa = view.ViewConstants()](
+				viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& registry, const CloudResolvePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};
@@ -1203,7 +1205,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _compositePipeline, width, height, km, viewConstantsVa = view.ViewConstants()](
+			[device = &_device, pipeline = _compositePipeline, width, height, km, viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& registry, const CloudCompositePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gCloudTemporalConstantsCB constants{};

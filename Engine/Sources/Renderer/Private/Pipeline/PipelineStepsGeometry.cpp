@@ -70,7 +70,7 @@ namespace zen
 		[[nodiscard]] bool IsVelocityWanted(const RenderFrame& frame)
 		{
 			const RenderView& view{ frame.view };
-			const RenderViewSettings& settings{ view.Settings() };
+			const RenderViewSettings& settings{ view.GetSettings() };
 			// Velocity デバッグビューは TAA を切っていても velocity を見たい(モーションブラー/TAA の
 			// 入力そのものを確認する枡なので、ここだけは表示モードが生成を要求する)。
 			if (settings.viewMode == ViewMode::Velocity)
@@ -126,7 +126,7 @@ namespace zen
 		// 扱うので追加分岐なしで正しく描ける。
 		// 正射影ビュー(エディタの軸固定ペイン)は透視前提の再構成(tanHalfFov / near÷depth)が成り立たないので積まない。
 		const int32_t ssaoQuality{ GCVarSsaoQuality.Get() };
-		if (ssaoQuality <= 0 || !view.Settings().IsShown(ShowFlags::Ssao) || IsOrthographicView(view))
+		if (ssaoQuality <= 0 || !view.GetSettings().IsShown(ShowFlags::Ssao) || IsOrthographicView(view))
 		{
 			return {};
 		}

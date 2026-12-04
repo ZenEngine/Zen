@@ -75,8 +75,8 @@ namespace zen
 					data.colors = builder.Read(colors, rhi::PipelineAccess::SrvNonPixel);
 				}
 				data.motion = motion;
-				data.invWidth = 1.0f / static_cast<float>(view.Width());
-				data.invHeight = 1.0f / static_cast<float>(view.Height());
+				data.invWidth = 1.0f / static_cast<float>(view.GetWidth());
+				data.invHeight = 1.0f / static_cast<float>(view.GetHeight());
 				(void)builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 				if (writeVelocity)
 				{

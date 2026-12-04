@@ -322,7 +322,7 @@ namespace zen::test
 					const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(kFovY, 1.0f, kNear) };
 					view.SetViewTransforms(Matrix44f::Identity, viewToClip);
 					view.SetNearPlane(kNear);
-					view.SetPrevViewProj(view.ViewProj()); // 静止カメラ = 恒等再投影
+					view.SetPrevViewProj(view.GetViewProj()); // 静止カメラ = 恒等再投影
 					view.SetFrameIndex(frame);
 
 					RenderGraph graph{ *_device, *_pool };

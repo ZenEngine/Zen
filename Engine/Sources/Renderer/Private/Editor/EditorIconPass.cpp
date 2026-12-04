@@ -48,7 +48,7 @@ namespace zen
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[device = &_device, viewConstantsVa = view.ViewConstantsUnjittered()](
+			[device = &_device, viewConstantsVa = view.GetViewConstantsUnjittered()](
 				const RenderGraphRegistry& registry, const IconPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// b2(パス定数)= シーン深度 SRV。全 packet 共通なので set-once。

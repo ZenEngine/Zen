@@ -108,13 +108,13 @@ namespace zen
 	RGTextureHandle SSAOPass::AddPasses(RenderGraph& graph, const RenderView& view,
 		RGTextureHandle sceneDepth, RGTextureHandle gbufferNormal, const SsaoSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		// ---- GTAO 定数の共通部を組み立てる。リソースインデックスは各パスの execute 時に埋め、
 		//      パスごとに transient リングへ upload して b2 で供給する。 ----
 		SsaoPassConstants baseConstants{};
-		UpdateGtaoConstants(baseConstants, width, height, settings, view.WorldToView(), view.ViewToClip());
+		UpdateGtaoConstants(baseConstants, width, height, settings, view.GetWorldToView(), view.GetViewToClip());
 
 		// ---- 作業テクスチャ(すべてトランジェント)。 ----
 		// view 空間深度の MIP チェーン。プリフィルタが per-mip UAV へ書き、メインパスが SRV で SampleLevel する。

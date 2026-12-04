@@ -109,7 +109,7 @@ namespace zen
 		// ---- テンポラルジッタ注入(系列は provider: TAA = Halton(2,3) 8 位相 / アップスケーラ = 比に応じた長い系列)。 ----
 		// prev 行列と velocity は **unjittered** で計算するため、注入前の viewProj を控えてから
 		// viewToClip の列 2 x/y を書き換える(ndc.x = ... - m[8] なので +jitter するには減算)。
-		const Matrix44f unjitteredViewProj{ view.ViewProj() };
+		const Matrix44f unjitteredViewProj{ view.GetViewProj() };
 		const Matrix44f unjitteredInvViewProj{ unjitteredViewProj.InverseFast() };
 		float jitterX{ 0.0f };
 		float jitterY{ 0.0f };
@@ -118,7 +118,7 @@ namespace zen
 			// ピクセル単位([-0.5, 0.5]・内部解像度)→ NDC 単位(ndc += 2 * pixel / renderSize)。
 			jitterX = temporal.pixelX * 2.0f / static_cast<float>(renderWidth);
 			jitterY = temporal.pixelY * 2.0f / static_cast<float>(renderHeight);
-			Matrix44f jitteredProj{ view.ViewToClip() };
+			Matrix44f jitteredProj{ view.GetViewToClip() };
 			float m[16];
 			std::memcpy(m, &jitteredProj, sizeof(m));
 			if (inputCamera->projection == CameraProjection::Orthographic)
@@ -137,7 +137,7 @@ namespace zen
 				m[9] -= jitterY;
 			}
 			std::memcpy(&jitteredProj, m, sizeof(m));
-			view.SetViewTransforms(view.WorldToView(), jitteredProj);
+			view.SetViewTransforms(view.GetWorldToView(), jitteredProj);
 			view.SetUnjitteredViewProj(unjitteredViewProj); // テンポラル再投影(TAA/SSR/雲)用
 			view.SetJitter(jitterX, jitterY); // GPU カリング側が unjittered を復元するための控え
 			view.SetTemporalAccumulationActive(true); // ノイズの時間位相を回すパス(SSAO / 肌 SSS)が読む
@@ -167,8 +167,8 @@ namespace zen
 		// view へ GpuVirtualAddress を載せる。viewProj/invViewProj はジッタ入り(描画・深度復元と整合)、
 		// prev 行列は unjittered(モーション/再投影をジッタで汚さない)。
 		PerViewConstants perView{};
-		perView.viewProj = view.ViewProj();
-		perView.invViewProj = view.ViewProj().InverseFast();
+		perView.viewProj = view.GetViewProj();
+		perView.invViewProj = view.GetViewProj().InverseFast();
 		perView.invViewProjUnjittered = unjitteredInvViewProj; // prevViewProj(unjittered)との再投影組
 
 		if (inputCamera != nullptr)
@@ -245,7 +245,7 @@ namespace zen
 		view.SetTimeSeconds(input.timeSeconds);
 
 		// view 単位の描画設定(ViewMode/露出)。真実は ViewportContext(永続)で、描画が読むのはフレームパケットの
-		// コピー。パイプラインは view.Settings() を読むだけ。
+		// コピー。パイプラインは view.GetSettings() を読むだけ。
 		view.SetSettings(input.settings);
 		// 同じ scene を描く view のどれかがパストレーサを使うか(scene の準備は最初に描いた view から 1 回だけ決まる)。
 		if (scene != nullptr)
@@ -281,10 +281,17 @@ namespace zen
 		// 決定は次の描画フレームの先頭(RenderSystem::BeginRenderFrame)= 1 フレーム遅れ。
 		if (scene != nullptr)
 		{
-			// 遮蔽(このビューの GPU のカリングで描かれなかったインスタンス。数フレーム遅れ)も渡す = 視錐台の外と同じく粗く要求する。
-			const std::vector<uint64_t>& occluded{ viewState.instanceVisibility.occludedByInstanceIndex };
+			// 遮蔽(このビューで箱が Hi-Z に隠れていたインスタンス。数フレーム遅れ)も渡す = 視錐台の外と同じく粗く要求する。
+			// 展開が止まっていたら使わない(メッシュレットの経路を通らないフレーム = r.VisBuffer 0・ワイヤフレーム・遮蔽の診断表示などでは
+			// 展開が呼ばれず、古いビットが残る。古い判定で粗く要求し続けない = 全部見えている扱い)。
+			const ViewState::InstanceVisibilityState& visibility{ viewState.instanceVisibility };
+			constexpr uint64_t kFreshFrames{ 8 };
+			const bool fresh{ visibility.resolvedFrame != 0 && view.GetFrameIndex() <= visibility.resolvedFrame + kFreshFrames };
+			const std::vector<uint64_t>& occluded{ visibility.occludedByInstanceIndex };
 			system.GetRenderTextureSystem().GetStreamer().AccumulateView(view, scene->GetMeshFeature(),
-				Span<const uint64_t>{ occluded.data(), occluded.size() });
+				fresh ? Span<const uint64_t>{ occluded.data(), occluded.size() } : Span<const uint64_t>{});
+			// デカールのマテリアルのテクスチャ(メッシュのインスタンスではないので上の見積もりに載らない)。
+			system.GetRenderTextureSystem().GetStreamer().AccumulateDecals(view, scene->GetDecalFeature());
 		}
 
 		// 準備済み view + scene をパイプラインへ(collect/G-Buffer/ライティングは Renderer 側)。

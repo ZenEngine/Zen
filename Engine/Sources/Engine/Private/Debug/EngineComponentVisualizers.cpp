@@ -483,13 +483,13 @@ namespace zen
 				} };
 				// 区間あたりの分割数は弧長表と同じ(形の見え方と距離の問い合わせが同じ解像度になる)。
 				constexpr uint32_t kSteps{ SplineCurve::kSamplesPerSegment };
-				Vector3f previous{ toWorld(curve.Position(0.0f)) };
+				Vector3f previous{ toWorld(curve.GetPositionAtKey(0.0f)) };
 				for (uint32_t s{ 0 }; s < segments; ++s)
 				{
 					for (uint32_t j{ 1 }; j <= kSteps; ++j)
 					{
 						const float key{ static_cast<float>(s) + static_cast<float>(j) / static_cast<float>(kSteps) };
-						const Vector3f current{ toWorld(curve.Position(key)) };
+						const Vector3f current{ toWorld(curve.GetPositionAtKey(key)) };
 						draw.Line(previous, current, color);
 						previous = current;
 					}
@@ -503,7 +503,7 @@ namespace zen
 				{
 					return;
 				}
-				const float length{ curve.Length() };
+				const float length{ curve.GetLength() };
 				if (length < 1.0e-4f)
 				{
 					return;
@@ -517,8 +517,8 @@ namespace zen
 				for (uint32_t i{ 0 }; i <= marks; ++i)
 				{
 					// ひげは点の位置(両端を含む)、矢印は間の中点。
-					const float key{ curve.KeyAtDistance(spacing * static_cast<float>(i)) };
-					const Vector3f position{ curve.Position(key) };
+					const float key{ curve.GetKeyAtDistance(spacing * static_cast<float>(i)) };
+					const Vector3f position{ curve.GetPositionAtKey(key) };
 					const Quaternion frame{ spline.GetRotationAtKey(key) };
 					draw.Line(toWorld(position),
 						toWorld(position + frame.RotateVector(Vector3f{ 0.0f, 1.0f, 0.0f }) * size), upColor);
@@ -526,8 +526,8 @@ namespace zen
 					{
 						break;
 					}
-					const float midKey{ curve.KeyAtDistance(spacing * (static_cast<float>(i) + 0.5f)) };
-					const Vector3f mid{ curve.Position(midKey) };
+					const float midKey{ curve.GetKeyAtDistance(spacing * (static_cast<float>(i) + 0.5f)) };
+					const Vector3f mid{ curve.GetPositionAtKey(midKey) };
 					const Quaternion midFrame{ spline.GetRotationAtKey(midKey) };
 					const Vector3f forward{ midFrame.RotateVector(Vector3f{ 0.0f, 0.0f, 1.0f }) };
 					const Vector3f right{ midFrame.RotateVector(Vector3f{ 1.0f, 0.0f, 0.0f }) };

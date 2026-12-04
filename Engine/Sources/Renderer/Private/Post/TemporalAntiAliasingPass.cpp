@@ -77,16 +77,16 @@ namespace zen
 	RGTextureHandle TemporalAntiAliasingPass::AddPasses(RenderGraph& graph, const TemporalAntiAliasingInputs& inputs, RenderView& view,
 		HistoryTexture& colorHistory, HistoryTexture& accumulationHistory, const TemporalAntiAliasingSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		const uint32_t groupsX{ (width + kTemporalAntiAliasingPassGroupSize - 1) / kTemporalAntiAliasingPassGroupSize };
 		const uint32_t groupsY{ (height + kTemporalAntiAliasingPassGroupSize - 1) / kTemporalAntiAliasingPassGroupSize };
 
 		// 履歴 2 本は同じ key で import する。どちらかが無効(初回・リサイズ・epoch・フレーム飛び)なら両方とも読まない。
 		const HistoryTextureHandles color{ colorHistory.Import(graph,
-			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey()) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R16G16B16A16_Float), view.GetHistoryKey()) };
 		const HistoryTextureHandles accumulation{ accumulationHistory.Import(graph,
-			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R8_Unorm), view.HistoryKey()) };
+			TemporalAntiAliasingPassMakeTextureDesc(width, height, rhi::TextureFormat::R8_Unorm), view.GetHistoryKey()) };
 		const bool historyValid{ color.valid && accumulation.valid };
 
 		const RGTextureHandle dilatedMotion{ graph.CreateTexture(u8"TaaDilatedMotion",
@@ -116,9 +116,9 @@ namespace zen
 		base.width = width;
 		base.height = height;
 		base.historyValid = historyValid ? 1u : 0u;
-		base.depthToLinear = DepthToLinearCoefficients(view.ViewToClip());
+		base.depthToLinear = DepthToLinearCoefficients(view.GetViewToClip());
 		base.sharpness = RcasSharpness(settings.sharpness);
-		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
+		const rhi::GpuVirtualAddress viewConstants{ view.GetViewConstants() };
 
 		// ---- 1. 再構成深度を 0(reverse-Z の最遠)で埋める。 ----
 		struct ClearData final { RGTextureUAV reconstructed{}; };

@@ -38,8 +38,8 @@ namespace zen
 	WireframeOutput WireframePass::AddPass(RenderGraph& graph, Span<const DrawPacket> packets,
 		RenderView& view)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		rhi::TextureDesc colorDesc{};
 		colorDesc.width = width;
@@ -66,7 +66,7 @@ namespace zen
 				passData.output = builder.UseColorTarget(graph.CreateRTV(wireColor), rhi::RenderTargetAction::Clear_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[pipeline = _pipeline, viewConstantsVa = view.ViewConstants()](
+			[pipeline = _pipeline, viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& /*registry*/, const WireframePassData& passData, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);             // 全 packet 共通(set-once)

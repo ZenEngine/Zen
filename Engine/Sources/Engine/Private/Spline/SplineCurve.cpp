@@ -72,7 +72,7 @@ namespace zen
 		_cumulative[cursor] = total;
 	}
 
-	uint32_t SplineCurve::NumSegments() const noexcept
+	uint32_t SplineCurve::NumSegments() const
 	{
 		const uint32_t count{ NumPoints() };
 		if (count < 2)
@@ -82,13 +82,13 @@ namespace zen
 		return _closedLoop ? count : count - 1;
 	}
 
-	uint32_t SplineCurve::NextIndex(const uint32_t index) const noexcept
+	uint32_t SplineCurve::NextIndex(const uint32_t index) const
 	{
 		const uint32_t count{ NumPoints() };
 		return index + 1 < count ? index + 1 : 0;
 	}
 
-	SplineCurve::SegmentRef SplineCurve::Locate(const float key) const noexcept
+	SplineCurve::SegmentRef SplineCurve::Locate(const float key) const
 	{
 		const uint32_t segments{ NumSegments() };
 		if (segments == 0)
@@ -105,7 +105,7 @@ namespace zen
 		return SegmentRef{ index, Math::Saturate(clamped - static_cast<float>(index)) };
 	}
 
-	Vector3f SplineCurve::SegmentPosition(const uint32_t segment, const float t) const noexcept
+	Vector3f SplineCurve::SegmentPosition(const uint32_t segment, const float t) const
 	{
 		const SplinePoint& p0{ _points[segment] };
 		const SplinePoint& p1{ _points[NextIndex(segment)] };
@@ -127,7 +127,7 @@ namespace zen
 		return p0.position * h00 + p0.leaveTangent * h10 + p1.position * h01 + p1.arriveTangent * h11;
 	}
 
-	Vector3f SplineCurve::SegmentDerivative(const uint32_t segment, const float t) const noexcept
+	Vector3f SplineCurve::SegmentDerivative(const uint32_t segment, const float t) const
 	{
 		const SplinePoint& p0{ _points[segment] };
 		const SplinePoint& p1{ _points[NextIndex(segment)] };
@@ -148,7 +148,7 @@ namespace zen
 		return p0.position * d00 + p0.leaveTangent * d10 + p1.position * d01 + p1.arriveTangent * d11;
 	}
 
-	float SplineCurve::SegmentArcLength(const uint32_t segment, const float t0, const float t1) const noexcept
+	float SplineCurve::SegmentArcLength(const uint32_t segment, const float t0, const float t1) const
 	{
 		if (t1 <= t0)
 		{
@@ -176,7 +176,7 @@ namespace zen
 		return speed * half;
 	}
 
-	Vector3f SplineCurve::Position(const float key) const noexcept
+	Vector3f SplineCurve::GetPositionAtKey(const float key) const
 	{
 		if (_points.empty())
 		{
@@ -190,7 +190,7 @@ namespace zen
 		return SegmentPosition(ref.index, ref.t);
 	}
 
-	Vector3f SplineCurve::Tangent(const float key) const noexcept
+	Vector3f SplineCurve::GetTangentAtKey(const float key) const
 	{
 		if (NumSegments() == 0)
 		{
@@ -200,7 +200,7 @@ namespace zen
 		return SegmentDerivative(ref.index, ref.t);
 	}
 
-	float SplineCurve::DistanceAtPoint(const uint32_t index) const noexcept
+	float SplineCurve::GetDistanceAtPoint(const uint32_t index) const
 	{
 		if (_cumulative.empty())
 		{
@@ -210,7 +210,7 @@ namespace zen
 		return sample < _cumulative.size() ? _cumulative[sample] : _cumulative.back();
 	}
 
-	float SplineCurve::DistanceAtKey(const float key) const noexcept
+	float SplineCurve::GetDistanceAtKey(const float key) const
 	{
 		if (_cumulative.empty())
 		{
@@ -228,7 +228,7 @@ namespace zen
 			+ SegmentArcLength(ref.index, sampleT, ref.t);
 	}
 
-	float SplineCurve::KeyAtDistance(const float distance) const noexcept
+	float SplineCurve::GetKeyAtDistance(const float distance) const
 	{
 		if (_cumulative.size() < 2)
 		{
@@ -243,7 +243,7 @@ namespace zen
 		sample = sample == 0 ? 0 : sample - 1;
 		if (sample >= _cumulative.size() - 1)
 		{
-			return MaxInputKey();
+			return GetMaxInputKey();
 		}
 		const uint32_t segment{ static_cast<uint32_t>(sample / kSamplesPerSegment) };
 		const uint32_t j{ static_cast<uint32_t>(sample % kSamplesPerSegment) };
@@ -268,7 +268,7 @@ namespace zen
 		return static_cast<float>(segment) + t;
 	}
 
-	float SplineCurve::FindNearestKey(const Vector3f& point) const noexcept
+	float SplineCurve::FindNearestKey(const Vector3f& point) const
 	{
 		const uint32_t segments{ NumSegments() };
 		if (segments == 0)

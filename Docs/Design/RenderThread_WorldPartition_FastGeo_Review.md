@@ -937,8 +937,8 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
   - キャプチャ要求: 組み立てが引き取り、`CaptureRequestFramePacket` へ(当初は `UiRenderer::TakeViewportCaptureRequests`。
     いまは `ViewportContext::TakeCaptureRequest` = 上の「要求と結果の置き場」)。
     描画はパケットの要求だけを見る(そのフレームに描かれなかった viewport の要求は捨てる)。
-  - デバッグ線: `PublishDebugDraw` の公開値を、view が描くシーンごとに写す(`DebugLinesFramePacket`。scene ごとに 1 つ)。`RenderView::DebugLines()` 経由で `DebugDrawPass` が読む(シーンのキューを描画が読まない)。
-  - ギズモ: `TransformGizmo::PublishDrawState` の公開値を `GizmoFramePacket` へ写し、`RenderView::GizmoDrawStateOrNull()` 経由で
+  - デバッグ線: `PublishDebugDraw` の公開値を、view が描くシーンごとに写す(`DebugLinesFramePacket`。scene ごとに 1 つ)。`RenderView::GetDebugLines()` 経由で `DebugDrawPass` が読む(シーンのキューを描画が読まない)。
+  - ギズモ: `TransformGizmo::PublishDrawState` の公開値を `GizmoFramePacket` へ写し、`RenderView::GetGizmoDrawStateOrNull()` 経由で
     `GizmoPass` が読む(グローバルの `TransformGizmo` を描画が読まない)。
   - scene の更新(ライト): `RenderSceneBinder::FlushChangedEntities(SyncPointApply::Deferred)` は所有 packet を適用せずに残す。
     組み立てが `TakePendingUpdate` で取り出して `SceneUpdateFramePacket` へ載せ、公開の直後に `ApplyFrameSceneUpdate` で適用して
@@ -1029,8 +1029,9 @@ for (const ViewFramePacket& v : packets.All<ViewFramePacket>()) { … }
   - 「1 回だけ実行する操作」だった CVar はコマンドへ(2026-11-15): `r.Debug.DumpSkyLightSh` / `r.Debug.DumpPassConstants` / `r.VisBuffer.DumpRaw` /
     `r.Shadow.Cache.Invalidate`。前の 3 つは描画側が CVar を書き戻していた(= CVar の書き込みを同期点まで溜める方式と両立しない)。
     名前は同じで、要求はコマンド → 描画が 1 回だけ引き取る。起動引数 `--cvars` では渡せない(`--exec-at` で渡す)。
-  - 肌の既定のプロファイル(`r.SSS.RadiusCm` など 9 個)は CVar のまま: プロファイル資産を割り当てていない材質の既定値で、
-    資産を割り当てれば資産が勝つ(SubsurfaceScattering.md の表)。`r.Effect.FixedDeltaTime` も CVar のまま(シミュレーション専用の
+  - 肌の既定のプロファイル(`r.SSS.RadiusCm` など 9 個)は 2026-12-02 に CVar から外した: 同じ値をプロファイル資産が持っていて、
+    CVar は「資産を割り当てていない材質だけに効く全体の値」という二重の置き場になっていた。既定のプロファイルは固定の既定値にし、
+    変えたい時は資産を割り当てる(SubsurfaceScattering.md §4)。`r.Effect.FixedDeltaTime` は CVar のまま(シミュレーション専用の
     別プロセスの起動オプションとして使っている)。
 - **段 6(CVar の書き込みを同期点まで溜める)= 済(2026-11-15)**。
   - 方式: 値を 2 つ持たず、パケットにも流さない。描画がフレームの入力を読んでいる間(フレームパケットの公開 〜 退役)は、
@@ -1732,6 +1733,7 @@ Godot と変える所: Godot は呼び手がどのスレッドでもよい(列�
 
 - 植生の「形が違う」条件の全部(`TryUpdateInPlaceWithMesh` の中。読んだのはインポスタの有無と元データの旗だけ)。
 - サムネイルとプレビューが、同じ tick の中で「結線 → 描画」を前提にしていないか(列に積む形だと、適用は次の描画の頭になる)。
+  → 確かめた(下の「B1 (4)」): 更新は同期点より前の tick なので、同じフレームに収まる。
 - `RenderSceneUpdate` の中身を直接見ているテストの数(列を型で数える / たどる口へ書き直す量)。
 - レベルを開いた時のコマンドの数と時間(今の節の配列と同じ量を運ぶので、増えない見込み。未計測)。
 - UE は公式文書の範囲。rafx の行は調査役の報告。
@@ -1824,7 +1826,40 @@ World Partition の受け手には後始末が無く、外した物が残る読�
 - 入口の `static_assert` は引数の型そのものしか見ないので、構造体の中のポインタや `Span` は弾けない。今ある物は 2 つ:
   エフェクトの Part の記述(`EffectPartDesc` の `Span`。使わない約束で、適用側が所有バッファへ張り直す)と、植生の記述の
   メッシュの欄(`FoliageScatterDesc::mesh`。使わない約束で、メッシュはキーで運ぶ)。植生の元データは所有の配列で運んでいる。
-- プレビューとサムネイルは、その場の適用(`ApplyPendingCommandsNow`)。全 scene で 1 本なので、ほかの scene 宛てに積まれていた分も、その時に一緒に(積んだ順で)適用される。
+
+**B1 (4) プレビューとサムネイルを同じ列・同じ同期点へ = 実装済み(2026-11-20)。**
+
+プレビュー窓(`PreviewViewportSession`)とサムネイル(`AssetThumbnailSubsystem`)の World は、自分で flush / 適用しない。フレーム駆動側
+(`EngineLoop`)が、エディタ / ゲームの World と同じ同期点・同じ手順で流す。その場の適用(`SyncPointApply::Immediate`)を使うのは、
+テストとツールと、バリア(結線の破棄・`Reset`)だけになった。
+
+| 物 | 形 |
+|---|---|
+| World の一覧 | `WorldRenderAttachment::Live()`(生きている描画添付。作った順。ゲームスレッド専用)。フレーム駆動側は名指しの 2 つ(エディタ / ゲーム)→ そのほか、の順に同じ手順を回す |
+| 遅延破棄の flush | 遅延破棄の同期点(`EngineLoop` の PreDraw の前)で、全部の World |
+| 結線の flush | `ExtractFrame` の 1 で、全部の World を `Deferred` で。コマンドは 1 本の列に積まれ、同じ `PublishRenderCommands` → `ApplyRenderCommands` で適用される |
+| スキニングの入力 | 持ち主は「ポーズの供給元と LOD の視点」だけ頼む(`WorldRenderAttachment::RequestSkinFrame`。毎フレーム、同期点より前)。求めるのは同期点(`BeginFrame(Deferred)`)。`SkinFramePacket` は scene ごとに置き、適用は全部を回す |
+| 資産の準備・退役・結果 | `MeshPrepareFramePacket` / `MeshRetireFramePacket` を全部の World について置く。準備の結果(`OnMeshPreparationResults`)も全部の World へ配る = プレビューも、メッシュの GPU 実体とマテリアルの PSO を「頼んで待つ」経路になった |
+| プレビューのステージ(`PreviewScene`) | 空・キーライト・雲なし・GI ベイク対象外・環境キューブとその向きは、結線と同じ列へのコマンド(キーライトの番号は、結線と同じ台帳から採る)。scene を作る / 壊すはバリア |
+| サムネイルの撮影の待ち | 準備を頼んで待っているメッシュ(`RenderResourceBridge::PendingMeshPreparationCount`)と PSO 待ちのマテリアル(`PreparingMaterialCount`)が、2 フレーム続けて 0 になるまで撮らない(1 回の 0 では、その後の同期点が次の準備を頼むことがある) |
+
+確かめた事(上の「まだ確かめていない事」の 2 つ目): プレビューとサムネイルの更新は PreRender の tick で、`ExtractFrame` より前。同じ tick の同期点が
+拾うので、「結線 → 描画」が同じフレームに収まる順は変わらない。変わったのは、メッシュと PSO が頼んでから数フレーム後に出る事(上の撮影の待ちで吸収)。
+実機(エディタ + Debug のランタイム。重ねない / 重ねる の両方): 静的メッシュ・スキンメッシュ・マテリアル・エフェクト・プレハブのプレビューが出る。
+サムネイルは 3 件送信。assert なし。
+
+この段で見つけて直した、以前からの問題:
+- **窓を持たない viewport の撮影(サムネイル)が、メインの窓が隠れている間は止まっていた**。相乗り先がオーバーレイ窓(= メインの窓)固定で、
+  エディタが別のタブ(アセットの編集)を前に出すとその窓は描かれない。撮影の要求は消費されるので、サムネイルは時間切れで中止になっていた
+  (アセットを開いた時のサムネイルは、いつもこの状態)。相乗り先を「そのフレームに描く窓」から選ぶ形にした(`UiRenderer::BeginFrame` に描く窓の一覧を渡す。
+  オーバーレイ窓が描かれるならそれ、隠れていれば最初に描く窓)。
+- **重ねるモードで、プレビューの scene を作ると assert**(GPU 資源の持ち主のスレッドの契約違反)。scene の生成はフレームの途中(エディタの要求の処理)に
+  起きるので、`PreviewScene` の ctor / dtor をバリアで囲った。
+
+残っている物:
+- プレビューのコントローラが描画側を直接触る所は、そのまま: エフェクトのプレビュー(`EffectFeature` の `SetStatsEnabled` / `SetSimulationPaused` /
+  `SetHiddenParts` / `RequestSnapshot` と、統計・スナップショットの読み出し)、環境キューブの解決(`Bridge().ResolveTextureCube`。資産の準備 = B2)。
+- 既定の環境(`Engine/Content/Preview/DefaultEnvironment.cooked.znasset`)は、手元の cooked が古くて読めない(decode 失敗の警告。この段の前から)。
 
 ### やらないこと
 

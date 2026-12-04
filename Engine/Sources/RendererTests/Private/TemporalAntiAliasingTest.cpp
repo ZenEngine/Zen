@@ -234,11 +234,11 @@ namespace zen::test
 					const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f, 1.0f, kNear) };
 					view.SetViewTransforms(Matrix44f::Identity, viewToClip);
 					view.SetNearPlane(kNear);
-					view.SetPrevViewProj(view.ViewProj());
+					view.SetPrevViewProj(view.GetViewProj());
 					view.SetFrameIndex(_frame);
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
 					perView.invViewProjUnjittered = perView.invViewProj;

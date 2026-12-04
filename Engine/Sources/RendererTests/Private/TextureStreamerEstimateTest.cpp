@@ -3,6 +3,7 @@
 //    従来の逐次(0 = 要求ごとに表を引いて mip を求め、最小を取る)と同じ要求を出す。分け方(TaskSystem の有無)にも依らない。
 //  - その前提 = MipForPixelsPerUv は ppu について単調(ppu が大きいほど細かい mip)で、下限・非有限の扱いが丸めと一致する。
 #include <ZnRenderer/TextureStreamer.h>
+#include <ZnRenderer/DecalFeature.h>
 #include <ZnRenderer/MeshFeature.h>
 #include <ZnRenderer/StaticMeshRenderResource.h>
 #include <ZnRenderer/TextureRenderResource.h>
@@ -206,6 +207,8 @@ namespace zen::test
 				_uploads = std::make_unique<GpuUploadManager>(*_device);
 				_streamer = std::make_unique<TextureStreamer>(*_device, *_uploads);
 				_meshes = std::make_unique<MeshFeature>(*_device);
+				// 見積もりの式を見るテストは、1 フレームで全インスタンスを見積もる(分ける動きは専用のテストが見る)。
+				EXPECT_TRUE(_fixtureCVars.Set(u8"r.Streaming.FramesForFullUpdate", u8"1"));
 			}
 
 			void TearDown() override
@@ -293,6 +296,7 @@ namespace zen::test
 				return WantedMips();
 			}
 
+			ScopedCVars _fixtureCVars{};
 			std::unique_ptr<rhi::Device> _device{};
 			std::unique_ptr<GpuUploadManager> _uploads{};
 			std::unique_ptr<TextureStreamer> _streamer{};
@@ -540,7 +544,7 @@ namespace zen::test
 			Vector3f{ 35.0f, 2.0f, 0.0f }).InverseFast(), viewToClip);
 
 		// 期待値: 画面上の UV 1 単位 = 距離 1 での 1 m のピクセル数 ÷ 4.9 m(UV 密度 1・拡大 1)。
-		const float pixelsPerUv{ 0.5f * 1080.0f * view.ProjectionScaleY() / 4.9f };
+		const float pixelsPerUv{ 0.5f * 1080.0f * view.GetProjectionScaleY() / 4.9f };
 		ScopedCVars cvars{};
 		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"-0.5"));
 		const uint8_t expected{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, -0.5f) };
@@ -711,7 +715,7 @@ namespace zen::test
 		EXPECT_EQ(Estimate(u8"0", views), expected) << "逐次の見積もり";
 	}
 
-	// 遮蔽: 視錐台の内側でも、渡したビット(bit = MeshHandle の index。GPU のカリングで描かれなかったインスタンス)が立っていれば、
+	// 遮蔽: 視錐台の内側でも、渡したビット(bit = MeshHandle の index。箱が Hi-Z に隠れているインスタンス)が立っていれば、
 	// 視錐台の外と同じく 1 段粗く要求する。視錐台の外で、かつ遮蔽でも、倍率は 1 回だけ。
 	TEST_F(TextureStreamerEstimateTest, OccludedInstancesRequestOneMipCoarser)
 	{
@@ -765,6 +769,417 @@ namespace zen::test
 		EXPECT_EQ(estimate(u8"1", front, std::vector<uint64_t>{}), std::vector<uint8_t>{ visible });
 	}
 
+	// UV の倍率(タイリング): マテリアルが UV を 4 倍にして読むテクスチャは画面上で 1/4 の大きさに写る = 2 段粗い mip で足りる。
+	// 1/4 倍(引き伸ばし)は逆に 2 段細かい。並列と逐次で同じ。
+	TEST_F(TextureStreamerEstimateTest, MaterialUvScaleShiftsTheRequestedMip)
+	{
+		for (uint32_t index{ 0 }; index < 3u; ++index)
+		{
+			CreateTexture(TextureSpec{ 4096u, 4096u });
+		}
+		ASSERT_EQ(_srvs.size(), 3u);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		MeshMaterialBinding binding{};
+		const float invScales[3]{ 1.0f, 0.25f, 4.0f }; // 倍率なし・4 倍のタイリング・1/4 倍
+		for (uint32_t index{ 0 }; index < 3u; ++index)
+		{
+			binding.streamingTextureInvUvScales[binding.streamingTextureCount] = invScales[index];
+			binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[index];
+		}
+		(void)_meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::Identity);
+
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		std::vector<RenderView> views{};
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 0.0f, 0.0f, 33.0f }).InverseFast(), viewToClip); // 箱の手前の面まで 32 m
+		views.push_back(std::move(view));
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const float pixelsPerUv{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) / 32.0f };
+		const uint8_t plain{ TextureStreamer::MipForPixelsPerUv(4096u, 4096u, 13u, pixelsPerUv, 0.0f) };
+		ASSERT_GE(plain, 2u) << "テストの前提: 2 段細かくしても mip 0 で頭打ちにならない";
+		const std::vector<uint8_t> expected{ plain, static_cast<uint8_t>(plain + 2u), static_cast<uint8_t>(plain - 2u) };
+		EXPECT_EQ(Estimate(u8"1", views), expected) << "並列の見積もり";
+		EXPECT_EQ(Estimate(u8"0", views), expected) << "逐次の見積もり";
+	}
+
+	// カメラを飛ばしたときの追従(場面の形で): A の前にいた視点を B の前へ飛ばすと、
+	//  - B のテクスチャは決まったフレーム数で要る mip まで読まれる(1 フレームに 1 段 + 数フレームの遅れ。読み込みが止まらない・遅すぎない)。
+	//  - キャッシュあり(既定): A のテクスチャは落ちない。A へ戻っても読み直しは 0。
+	//  - キャッシュなし(r.Streaming.DropCachedMips 1): A のテクスチャは要求まで落ち、常駐量は飛ぶ前と同じへ戻る(離れた分が解放される)。
+	//    A へ戻ると同じ量へ戻る(行き来で増え続けない)。
+	// 実測の対応(Venice c01 → c02。2026-11-29): 8〜18 フレーム・0.1〜0.2 秒で落ち着く(VideoMemoryBudget.md §8.6)。
+	TEST_F(TextureStreamerEstimateTest, CameraJumpStreamsInQuicklyAndReleasesWhatIsNoLongerNeeded)
+	{
+		// 1 組 16 枚(箱 2 つ × マテリアル 1 つに 8 枚)。全部が mip 0 を要求する = 読む量が多く、読み込みが絞られると差がはっきり出る。
+		constexpr uint32_t kPerGroup{ 16 };
+		for (uint32_t index{ 0 }; index < kPerGroup * 2u; ++index)
+		{
+			CreateTexture(TextureSpec{ 512u, 512u });
+		}
+		ASSERT_EQ(_srvs.size(), kPerGroup * 2u);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		// A の箱は原点の周り、B の箱は X = +200 m の周り(それぞれ別のテクスチャ)。
+		const float groupX[2]{ 0.0f, 200.0f };
+		for (uint32_t group{ 0 }; group < 2u; ++group)
+		{
+			for (uint32_t boxIndex{ 0 }; boxIndex < kPerGroup / MeshMaterialBinding::kMaxStreamingTextures; ++boxIndex)
+			{
+				MeshMaterialBinding binding{};
+				for (uint32_t index{ 0 }; index < MeshMaterialBinding::kMaxStreamingTextures; ++index)
+				{
+					binding.streamingTextureSrvs[binding.streamingTextureCount++] =
+						_srvs[group * kPerGroup + boxIndex * MeshMaterialBinding::kMaxStreamingTextures + index];
+				}
+				(void)_meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::FromScaleRotationTranslation(
+					Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ groupX[group], 0.0f, 0.0f }));
+			}
+		}
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		const auto makeView = [&viewToClip](const float x)
+		{
+			RenderView view{};
+			view.SetDimensions(1920u, 1080u);
+			// 箱の面(z = 1)まで 1 m。−Z を向く = 自分の組は視錐台の中、もう一方の組は真横 200 m(視錐台の外)。
+			view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+				Vector3f{ x, 0.0f, 2.0f }).InverseFast(), viewToClip);
+			return view;
+		};
+		const RenderView viewA{ makeView(groupX[0]) };
+		const RenderView viewB{ makeView(groupX[1]) };
+		const auto state = [&](const uint32_t index) { return _streamer->GetTextureState(_srvs[index]); };
+		// 要求(mip tail より粗い要求は tail で頭打ち)。
+		const auto target = [&](const uint32_t index)
+		{
+			const TextureStreamer::TextureState s{ state(index) };
+			return (std::min)(s.wantedTopMip, s.firstPackedMip);
+		};
+		const auto satisfied = [&](const uint32_t group)
+		{
+			for (uint32_t index{ group * kPerGroup }; index < (group + 1u) * kPerGroup; ++index)
+			{
+				if (state(index).residentTopMip > target(index)) { return false; }
+			}
+			return true;
+		};
+		const auto released = [&](const uint32_t group)
+		{
+			for (uint32_t index{ group * kPerGroup }; index < (group + 1u) * kPerGroup; ++index)
+			{
+				if (state(index).residentTopMip != target(index)) { return false; }
+			}
+			return true;
+		};
+		struct Run final
+		{
+			uint32_t frames{ 0 };      // 条件を満たすまでのフレーム数(上限に達したら上限)
+			uint32_t streamedIn{ 0 };  // その間に読んだ mip
+		};
+		const auto runUntil = [&](const RenderView& view, const uint32_t maxFrames, const auto& done)
+		{
+			Run run{};
+			for (; run.frames < maxFrames; ++run.frames)
+			{
+				_streamer->AccumulateView(view, *_meshes);
+				Frame();
+				run.streamedIn += _streamer->GetStats().mipsStreamedInLastFrame;
+				if (done()) { break; }
+			}
+			return run;
+		};
+		constexpr uint32_t kDropDelay{ 8 };
+		for (const bool keepCache : { true, false })
+		{
+			SCOPED_TRACE(keepCache ? "キャッシュあり(既定)" : "キャッシュなし(r.Streaming.DropCachedMips 1)");
+			ScopedCVars cvars{};
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.EstimateMode", u8"1"));
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropCachedMips", keepCache ? u8"0" : u8"1"));
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.DropDelayFrames", u8"8"));
+			// 始まりを揃える: A の前で、A は満たされ B は要求まで落ちた状態(前の回の残りを消すため、いったんキャッシュなしで落とす)。
+			{
+				ScopedCVars reset{};
+				ASSERT_TRUE(reset.Set(u8"r.Streaming.DropCachedMips", u8"1"));
+				const Run settle{ runUntil(viewA, 400u, [&] { return released(0u) && released(1u); }) };
+				ASSERT_LT(settle.frames, 400u) << "前提: A の前で落ち着く";
+			}
+			const uint8_t tail{ state(0).firstPackedMip };
+			ASSERT_GE(tail, 2u) << "テストの前提: 読み込む mip が 2 段以上ある";
+			for (uint32_t index{ 0 }; index < kPerGroup; ++index)
+			{
+				ASSERT_EQ(state(index).residentTopMip, 0u) << "前提: 目の前の組は mip 0";
+				ASSERT_EQ(state(kPerGroup + index).residentTopMip, tail) << "前提: 遠い組は mip tail";
+			}
+			const uint64_t bytesAtA{ _streamer->GetStats().residentBytes };
+
+			// A → B: B が要る mip まで読まれるまでのフレーム数。1 フレームに 1 段(tail 段)+ 見積もりから決定・転送の完了までの遅れ
+			// (転送は非同期 = 数フレーム揺れる。実測 6〜12)。読み込みが 1 フレーム 1 MB に絞られると 512² の mip 0(1 MB)が
+			// 1 フレームに 1 枚しか進まず、16 枚で 20 フレームを超える(= この上限で落ちる)。
+			const Run jump{ runUntil(viewB, 200u, [&] { return satisfied(1u); }) };
+			EXPECT_LE(jump.frames, static_cast<uint32_t>(tail) + 12u) << "飛んだ先のテクスチャが読まれるのが遅い(" << jump.frames << " フレーム)";
+			std::printf("[CameraJump] %s: 飛んだ先が読まれるまで %u フレーム(読んだ mip %u・上限 %u)\n", keepCache ? "cache" : "drop",
+				jump.frames, jump.streamedIn, static_cast<uint32_t>(tail) + 12u);
+			EXPECT_GT(jump.streamedIn, 0u);
+			EXPECT_EQ(state(kPerGroup).residentTopMip, 0u) << "飛んだ先は mip 0";
+
+			if (keepCache)
+			{
+				// しばらく居ても A は落ちない(上限に空きがある)。A へ戻っても読み直さない。
+				(void)runUntil(viewB, kDropDelay * 4u, [] { return false; });
+				EXPECT_EQ(state(0).residentTopMip, 0u) << "キャッシュ: 離れた組は落とさない";
+				EXPECT_TRUE(_streamer->GetStats().keepCachedMips);
+				EXPECT_GT(_streamer->GetStats().cachedBytes, 0u);
+				const Run back{ runUntil(viewA, 30u, [] { return false; }) };
+				EXPECT_EQ(back.streamedIn, 0u) << "キャッシュ: 戻ったときに読み直した";
+				EXPECT_TRUE(satisfied(0u));
+			}
+			else
+			{
+				// A は要求まで落ちる(離れた分が解放される)。場面が対称なので、常駐量は飛ぶ前と同じへ戻る。
+				const Run release{ runUntil(viewB, 400u, [&] { return released(0u) && released(1u); }) };
+				EXPECT_LE(release.frames, kDropDelay + static_cast<uint32_t>(tail) * (kDropDelay + 1u) + 8u)
+					<< "離れた組が解放されるのが遅い(" << release.frames << " フレーム)";
+				EXPECT_EQ(state(0).residentTopMip, tail) << "離れた組は mip tail まで落ちる";
+				EXPECT_EQ(_streamer->GetStats().residentBytes, bytesAtA) << "離れた分が解放されていない(常駐量が飛ぶ前と違う)";
+				// A へ戻る: また読み、B は落ち、同じ量へ戻る(行き来で増え続けない)。
+				const Run back{ runUntil(viewA, 400u, [&] { return released(0u) && released(1u); }) };
+				EXPECT_LT(back.frames, 400u);
+				EXPECT_GT(back.streamedIn, 0u);
+				EXPECT_EQ(_streamer->GetStats().residentBytes, bytesAtA) << "行き来の後で常駐量が変わった";
+			}
+		}
+	}
+
+	// 見積もりを何フレームかに分ける(r.Streaming.FramesForFullUpdate): N なら 1 フレームにインスタンスの 1/N だけを見積もる。
+	//  - 一巡(N フレーム)した後の要求は、分けないときと同じ。
+	//  - 見積もらないフレームの間も、各インスタンスの要求は残る(要求が点いたり消えたりしない)。
+	//  - 1 フレーム目は一部のインスタンスのぶんしか要求が無い(= 本当に分けている)。
+	TEST_F(TextureStreamerEstimateTest, EstimateIsSpreadOverFramesAndKeepsEachRequestUntilRevisited)
+	{
+		constexpr uint32_t kCount{ 12 };
+		for (uint32_t index{ 0 }; index < kCount; ++index)
+		{
+			CreateTexture(TextureSpec{ 1024u, 1024u });
+		}
+		ASSERT_EQ(_srvs.size(), kCount);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		// インスタンスごとに別のテクスチャ。奥へ並べる = 距離が違う = 要求する mip が違う。
+		for (uint32_t index{ 0 }; index < kCount; ++index)
+		{
+			MeshMaterialBinding binding{};
+			binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[index];
+			(void)_meshes->AcquireMesh(_meshResources[0], { binding }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -6.0f * static_cast<float>(index) }));
+		}
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 0.0f, 0.0f, 3.0f }).InverseFast(), viewToClip);
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		const auto step = [&]
+		{
+			_streamer->AccumulateView(view, *_meshes);
+			Frame();
+			return WantedMips();
+		};
+		const auto requested = [](const std::vector<uint8_t>& wanted)
+		{
+			return static_cast<uint32_t>(std::count_if(wanted.begin(), wanted.end(), [](const uint8_t mip) { return mip != 0xFFu; }));
+		};
+		// 基準: 分けない(毎フレーム全部)。
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.FramesForFullUpdate", u8"1"));
+		(void)step();
+		const std::vector<uint8_t> reference{ step() };
+		ASSERT_EQ(requested(reference), kCount) << "前提: 全部のテクスチャに要求がある";
+
+		for (const char8_t* const mode : { u8"1", u8"0" })
+		{
+			SCOPED_TRACE(mode[0] == u8'1' ? "並列の見積もり" : "逐次の見積もり");
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.EstimateMode", mode));
+			// いったん分けない設定で 1 フレーム回してから 4 つに分ける(区画数が変わると全区画を消して最初からになる)。
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.FramesForFullUpdate", u8"1"));
+			(void)step();
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.FramesForFullUpdate", u8"4"));
+			(void)step(); // 切り替えを決定が見るフレーム(前の設定で見積もった要求を使い、区画を消す)
+			const std::vector<uint8_t> first{ step() };
+			EXPECT_GT(requested(first), 0u) << "1 つ目の区画の要求がある";
+			EXPECT_LT(requested(first), kCount) << "1 フレームで全部を見積もっている(分けていない)";
+			(void)step();
+			(void)step();
+			const std::vector<uint8_t> afterFullCycle{ step() };
+			EXPECT_EQ(afterFullCycle, reference) << "一巡した後の要求が、分けないときと違う";
+			// その後は毎フレーム同じ(見積もらないフレームの間も要求が残る)。
+			for (uint32_t frame{ 0 }; frame < 9u; ++frame)
+			{
+				EXPECT_EQ(step(), reference) << "一巡の後で要求が変わった(フレーム " << frame << ")";
+			}
+		}
+	}
+
+	// 区画ごとのインスタンスの一覧は使い回す(インスタンスの増減か MeshFeature の入れ替わりで作り直す)。
+	//  - 見積もりを始めた後に足したインスタンスにも、一巡以内に要求が付く。
+	//  - 外したインスタンスの要求は、一巡以内に消える(解放済みのインスタンスを読まない)。
+	//  - 別の MeshFeature を交互に渡しても、それぞれのインスタンスが見積もられる。
+	TEST_F(TextureStreamerEstimateTest, EstimateFollowsInstancesAddedAndRemovedAfterTheFirstEstimate)
+	{
+		constexpr uint32_t kCount{ 8 };
+		for (uint32_t index{ 0 }; index < kCount; ++index)
+		{
+			CreateTexture(TextureSpec{ 1024u, 1024u });
+		}
+		ASSERT_EQ(_srvs.size(), kCount);
+		Frame();
+		MeshSpec box{ Vector3f{ -1.0f, -1.0f, -1.0f }, Vector3f{ 1.0f, 1.0f, 1.0f }, {} };
+		box.subMeshes.push_back(SubMesh{ 3u, 0u, 0, 0u, 1.0f });
+		CreateMesh(box);
+		_uploads->Flush();
+		const auto acquire = [this](MeshFeature& meshes, const uint32_t index)
+		{
+			MeshMaterialBinding binding{};
+			binding.streamingTextureSrvs[binding.streamingTextureCount++] = _srvs[index];
+			return meshes.AcquireMesh(_meshResources[0], { binding }, Matrix44f::FromScaleRotationTranslation(
+				Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity, Vector3f{ 0.0f, 0.0f, -6.0f * static_cast<float>(index) }));
+		};
+		RenderView view{};
+		view.SetDimensions(1920u, 1080u);
+		view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f }, Quaternion::Identity,
+			Vector3f{ 0.0f, 0.0f, 3.0f }).InverseFast(), Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f));
+		for (const char8_t* const slices : { u8"1", u8"4" })
+		{
+			SCOPED_TRACE(slices[0] == u8'1' ? "分けない" : "4 フレームに分ける");
+			ScopedCVars cvars{};
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+			ASSERT_TRUE(cvars.Set(u8"r.Streaming.FramesForFullUpdate", slices));
+			MeshFeature other{ *_device };
+			const auto cycle = [&](const bool alternate)
+			{
+				// 一巡(4 フレーム)+ 設定の切り替えを決定が見るフレームのぶん。交互に渡すときは 1 フレームに両方。
+				for (uint32_t frame{ 0 }; frame < 6u; ++frame)
+				{
+					_streamer->AccumulateView(view, *_meshes);
+					if (alternate)
+					{
+						_streamer->AccumulateView(view, other);
+					}
+					Frame();
+				}
+				return WantedMips();
+			};
+			std::vector<MeshHandle> handles{};
+			for (uint32_t index{ 0 }; index < 3u; ++index)
+			{
+				handles.push_back(acquire(*_meshes, index));
+			}
+			std::vector<uint8_t> wanted{ cycle(false) };
+			for (uint32_t index{ 0 }; index < kCount; ++index)
+			{
+				EXPECT_EQ(wanted[index] != 0xFFu, index < 3u) << "テクスチャ " << index;
+			}
+			// 足す(一覧を作った後)。
+			for (uint32_t index{ 3 }; index < 6u; ++index)
+			{
+				handles.push_back(acquire(*_meshes, index));
+			}
+			wanted = cycle(false);
+			for (uint32_t index{ 0 }; index < kCount; ++index)
+			{
+				EXPECT_EQ(wanted[index] != 0xFFu, index < 6u) << "足した後: テクスチャ " << index;
+			}
+			// 外す(真ん中と端)。
+			_meshes->ReleaseMesh(handles[1]);
+			_meshes->ReleaseMesh(handles[5]);
+			wanted = cycle(false);
+			for (uint32_t index{ 0 }; index < kCount; ++index)
+			{
+				EXPECT_EQ(wanted[index] != 0xFFu, index < 6u && index != 1u && index != 5u) << "外した後: テクスチャ " << index;
+			}
+			// 別の MeshFeature を交互に(一覧はどちらか一方のものしか持てない = 毎回作り直す)。
+			const MeshHandle otherA{ acquire(other, 6u) };
+			const MeshHandle otherB{ acquire(other, 7u) };
+			wanted = cycle(true);
+			for (uint32_t index{ 0 }; index < kCount; ++index)
+			{
+				EXPECT_EQ(wanted[index] != 0xFFu, index != 1u && index != 5u) << "2 つの MeshFeature: テクスチャ " << index;
+			}
+			// 後片付け(次の周へ持ち越さない)。
+			other.ReleaseMesh(otherA);
+			other.ReleaseMesh(otherB);
+			for (const uint32_t index : { 0u, 2u, 3u, 4u })
+			{
+				_meshes->ReleaseMesh(handles[index]);
+			}
+			wanted = cycle(false);
+			for (uint32_t index{ 0 }; index < kCount; ++index)
+			{
+				EXPECT_EQ(wanted[index], 0xFFu) << "全部外した後: テクスチャ " << index;
+			}
+		}
+	}
+
+	// デカール: メッシュのインスタンスではないので、箱の画面上の大きさから要求する。UV の 1 単位 = 箱の幅と高さの大きい方。
+	// 視錐台の外は 1 段粗い。テクスチャを持たない・描かれない(PSO 無効)デカールは要求しない。
+	TEST_F(TextureStreamerEstimateTest, DecalsRequestByTheScreenSizeOfTheirBox)
+	{
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		CreateTexture(TextureSpec{ 1024u, 1024u });
+		ASSERT_EQ(_srvs.size(), 2u);
+		Frame();
+		DecalFeature decals{};
+		DecalDesc desc{};
+		desc.position = Vector3f{ 0.0f, 0.0f, 0.0f };
+		desc.halfExtents = Vector3f{ 2.0f, 1.0f, 1.0f }; // 幅 4 m・高さ 2 m・奥行き 2 m
+		desc.outsidePipeline = rhi::PipelineHandle{ 1u };
+		desc.streamingTextureSrvs[desc.streamingTextureCount++] = _srvs[0];
+		const DecalHandle drawn{ decals.AcquireDecal(desc) };
+		DecalDesc undrawn{ desc };
+		undrawn.outsidePipeline = rhi::PipelineHandle{};
+		undrawn.streamingTextureSrvs[0] = _srvs[1];
+		(void)decals.AcquireDecal(undrawn);
+
+		const Matrix44f viewToClip{ Matrix44f::PerspectiveInfiniteReverseRh(1.0f, 1920.0f / 1080.0f, 0.1f) };
+		const auto makeView = [&viewToClip](const float yaw)
+		{
+			RenderView view{};
+			view.SetDimensions(1920u, 1080u);
+			view.SetViewTransforms(Matrix44f::FromScaleRotationTranslation(Vector3f{ 1.0f, 1.0f, 1.0f },
+				Quaternion::FromAxisAngle(Vector3f{ 0.0f, 1.0f, 0.0f }, yaw), Vector3f{ 0.0f, 0.0f, 9.0f }).InverseFast(), viewToClip);
+			return view;
+		};
+		ScopedCVars cvars{};
+		ASSERT_TRUE(cvars.Set(u8"r.Streaming.MipBias", u8"0"));
+		// カメラ (0, 0, 9) から箱の手前の面(z = 1)まで 8 m。UV 1 単位 = 幅 4 m。
+		const float pixelsPerUv{ 0.5f * 1080.0f * ProjectionScaleY(viewToClip) / 8.0f * 4.0f };
+		const uint8_t visible{ TextureStreamer::MipForPixelsPerUv(1024u, 1024u, 11u, pixelsPerUv, 0.0f) };
+		const uint8_t tail{ _streamer->GetTextureState(_srvs[1]).wantedTopMip };
+		ASSERT_LT(visible + 1u, tail) << "テストの前提: 要求が mip tail より 2 段以上細かい";
+		const auto estimate = [&](const RenderView& view)
+		{
+			_streamer->AccumulateDecals(view, decals);
+			Frame();
+			return WantedMips();
+		};
+		EXPECT_EQ(estimate(makeView(0.0f)), (std::vector<uint8_t>{ visible, tail })) << "正面: 箱の大きさで要求・描かれないデカールは要求しない";
+		EXPECT_EQ(estimate(makeView(Math::Pi)), (std::vector<uint8_t>{ static_cast<uint8_t>(visible + 1u), tail })) << "視錐台の外 = 1 段粗い";
+		decals.ReleaseDecal(drawn);
+		EXPECT_EQ(estimate(makeView(0.0f)), (std::vector<uint8_t>{ tail, tail })) << "外したデカールは要求しない";
+	}
+
 	// 診断(gpu.memdump の capture.views): 見積もりに使ったビューは、次の BeginFrame の後に LastFrameViews で読める
 	// (wantedMip と同じ世代)。ビューを渡さなかったフレームの後は空になる。
 	TEST_F(TextureStreamerEstimateTest, LastFrameViewsReportsTheEstimateInputs)
@@ -798,7 +1213,7 @@ namespace zen::test
 		EXPECT_NEAR(views[0].cameraX, 10.0f, 1.0e-3f);
 		EXPECT_NEAR(views[0].cameraY, -20.0f, 1.0e-3f);
 		EXPECT_NEAR(views[0].cameraZ, 30.0f, 1.0e-3f);
-		EXPECT_FLOAT_EQ(views[0].projectionScaleY, perspective.ProjectionScaleY());
+		EXPECT_FLOAT_EQ(views[0].projectionScaleY, perspective.GetProjectionScaleY());
 		EXPECT_GT(views[0].projectionScaleY, 0.0f);
 		EXPECT_FALSE(views[0].orthographic);
 		EXPECT_EQ(views[1].width, 640u);

@@ -39,16 +39,16 @@ namespace zen
 
 		hairprojectgen::gHairProjectCB base{};
 		base.localToWorld = inputs.localToWorld;
-		base.worldToClip = view.ViewProj();
+		base.worldToClip = view.GetViewProj();
 		base.strandCount = inputs.strandCount;
-		base.width = static_cast<float>(view.Width());
-		base.height = static_cast<float>(view.Height());
-		base.nearDistance = view.NearPlane();
+		base.width = static_cast<float>(view.GetWidth());
+		base.height = static_cast<float>(view.GetHeight());
+		base.nearDistance = view.GetNearPlane();
 		base.maxRadius = inputs.maxRadius;
 		base.widthScale = inputs.widthScale;
 		base.lodKeep = inputs.lodKeep;
 		// 視点距離 1 での「ワールド 1 単位 = 何画素」: NDC の縦は 2 で画面の高さぶん = 射影の縦の倍率 × 高さ / 2。
-		base.pixelsPerUnitAtOne = view.ProjectionScaleY() * static_cast<float>(view.Height()) * 0.5f;
+		base.pixelsPerUnitAtOne = view.GetProjectionScaleY() * static_cast<float>(view.GetHeight()) * 0.5f;
 
 		struct ProjectData
 		{

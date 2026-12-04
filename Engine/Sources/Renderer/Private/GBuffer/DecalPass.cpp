@@ -57,9 +57,9 @@ namespace zen
 		}
 
 		// ---- per-view: フラスタムカリング + カメラ内外の 2 グループ分割(外 → 内の順で連結)。 ----
-		const Frustum frustum{ Frustum::FromViewProjection<DepthConvention::Reversed>(view.ViewProj()) };
+		const Frustum frustum{ Frustum::FromViewProjection<DepthConvention::Reversed>(view.GetViewProj()) };
 		// カメラワールド位置 = worldToView の逆行列の平行移動列(列ベクトル規約 = 各行の w)。
-		const Matrix44f viewToWorld{ view.WorldToView().InverseFast() };
+		const Matrix44f viewToWorld{ view.GetWorldToView().InverseFast() };
 		const Vector3f cameraPos{
 			viewToWorld.GetRow(0).GetW(), viewToWorld.GetRow(1).GetW(), viewToWorld.GetRow(2).GetW() };
 
@@ -81,7 +81,7 @@ namespace zen
 			}
 			// 内外判定(near 平面ぶんのマージン込み=front face が near でクリップされる領域は「内」扱い)。
 			const Vector3f rel{ cameraPos - center };
-			const float margin{ view.NearPlane() + 0.05f };
+			const float margin{ view.GetNearPlane() + 0.05f };
 			const float localX{ std::abs(rel.GetX() * decal.basisRight[0] + rel.GetY() * decal.basisRight[1] + rel.GetZ() * decal.basisRight[2]) };
 			const float localY{ std::abs(rel.GetX() * decal.basisUp[0] + rel.GetY() * decal.basisUp[1] + rel.GetZ() * decal.basisUp[2]) };
 			const float localZ{ std::abs(rel.GetX() * decal.basisForward[0] + rel.GetY() * decal.basisForward[1] + rel.GetZ() * decal.basisForward[2]) };
@@ -127,8 +127,8 @@ namespace zen
 		// ---- prepare: 法線+深度を transient へコピー(oct 法線の decode-lerp-encode と、
 		//      元深度を read-only DSV に回すための分離)。 ----
 		rhi::TextureDesc copyDesc{};
-		copyDesc.width = view.Width();
-		copyDesc.height = view.Height();
+		copyDesc.width = view.GetWidth();
+		copyDesc.height = view.GetHeight();
 		copyDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		copyDesc.format = kGBufferNormalFormat;
 		const RGTextureHandle normalCopy{ graph.CreateTexture(u8"DecalNormalCopy", copyDesc) };
@@ -185,8 +185,8 @@ namespace zen
 				builder.UseDepthTarget(graph.CreateDSV(gbuffer.depth), rhi::DepthStencilTargetAction::Load_Store, 0.0f,
 					/*readOnly*/ true);
 			},
-			[device = &_device, runs, decalSrv = _viewDecals.Srv(), timeSeconds = view.TimeSeconds(),
-				viewConstantsVa = view.ViewConstants(), width = view.Width(), height = view.Height()](
+			[device = &_device, runs, decalSrv = _viewDecals.Srv(), timeSeconds = view.GetTimeSeconds(),
+				viewConstantsVa = view.GetViewConstants(), width = view.GetWidth(), height = view.GetHeight()](
 				const RenderGraphRegistry& registry, const DecalPassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadergen::gDecalConstantsCB constants{};

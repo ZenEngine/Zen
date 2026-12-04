@@ -133,8 +133,8 @@ namespace zen::test
 			view.SetFrameIndex(frame);
 
 			RiverPerfViewConstants perView{};
-			perView.viewProj = view.ViewProj();
-			perView.invViewProj = view.ViewProj().InverseFast();
+			perView.viewProj = view.GetViewProj();
+			perView.invViewProj = view.GetViewProj().InverseFast();
 			perView.cameraWorldPos = cameraWs;
 			perView.prevViewProj = perView.viewProj;
 			perView.prevInvViewProj = perView.invViewProj;

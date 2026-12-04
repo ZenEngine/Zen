@@ -60,12 +60,12 @@ namespace zen
 				maxScaleSq = (std::max)(maxScaleSq, axis.GetX() * axis.GetX() + axis.GetY() * axis.GetY() + axis.GetZ() * axis.GetZ());
 			}
 			const float radius{ std::sqrt(halfDiagonalSq * maxScaleSq) };
-			const Vector3f camera{ view.CameraPosition() };
+			const Vector3f camera{ view.GetCameraPosition() };
 			const float dx{ center.GetX() - camera.GetX() };
 			const float dy{ center.GetY() - camera.GetY() };
 			const float dz{ center.GetZ() - camera.GetZ() };
 			const float nearest{ std::sqrt(dx * dx + dy * dy + dz * dz) - radius };
-			const float pixelsPerUnitAtOne{ std::abs(view.ViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.Height()) * 0.5f };
+			const float pixelsPerUnitAtOne{ std::abs(view.GetViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.GetHeight()) * 0.5f };
 			return nearest <= 1.0e-4f ? 3.0e38f : 2.0f * radius * pixelsPerUnitAtOne / nearest;
 		}
 
@@ -92,12 +92,12 @@ namespace zen
 				maxScaleSq = (std::max)(maxScaleSq, axis.GetX() * axis.GetX() + axis.GetY() * axis.GetY() + axis.GetZ() * axis.GetZ());
 			}
 			const float radius{ std::sqrt(halfDiagonalSq * maxScaleSq) };
-			const Vector3f camera{ view.CameraPosition() };
+			const Vector3f camera{ view.GetCameraPosition() };
 			const float dx{ center.GetX() - camera.GetX() };
 			const float dy{ center.GetY() - camera.GetY() };
 			const float dz{ center.GetZ() - camera.GetZ() };
 			const float nearest{ std::sqrt(dx * dx + dy * dy + dz * dz) - radius };
-			const float pixelsPerUnitAtOne{ std::abs(view.ViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.Height()) * 0.5f };
+			const float pixelsPerUnitAtOne{ std::abs(view.GetViewToClip().GetColumn(1).GetY()) * static_cast<float>(view.GetHeight()) * 0.5f };
 			const float diameter{ 2.0f * instance.maxRadius * instance.desc.widthScale };
 			return nearest <= 1.0e-4f ? 3.0e38f : diameter * pixelsPerUnitAtOne / nearest;
 		}

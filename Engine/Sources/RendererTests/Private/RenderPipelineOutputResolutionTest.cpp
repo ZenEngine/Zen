@@ -104,7 +104,7 @@ namespace zen::test
 			view.SetDimensions(frameCase.renderWidth, frameCase.renderHeight);
 			view.SetOutputDimensions(frameCase.outputWidth, frameCase.outputHeight);
 			view.SetViewTransforms(worldToView, viewToClip);
-			view.SetUnjitteredViewProj(view.ViewProj());
+			view.SetUnjitteredViewProj(view.GetViewProj());
 			view.SetViewId(kViewportId);
 			view.SetNearPlane(0.1f);
 			RenderViewSettings viewSettings{};
@@ -114,8 +114,8 @@ namespace zen::test
 			view.SetFrameIndex(frameIndex);
 
 			PerViewConstants perView{};
-			perView.viewProj = view.ViewProj();
-			perView.invViewProj = view.ViewProj().InverseFast();
+			perView.viewProj = view.GetViewProj();
+			perView.invViewProj = view.GetViewProj().InverseFast();
 			perView.cameraWorldPos = Vector3f{ 0.0f, 2.0f, -2.0f };
 			perView.prevViewProj = perView.viewProj;
 			perView.prevInvViewProj = perView.invViewProj;

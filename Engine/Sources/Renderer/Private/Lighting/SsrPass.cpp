@@ -87,15 +87,15 @@ namespace zen
 			const float maxRoughness)
 		{
 			ssrgen::gSsrCB base{};
-			base.viewProj = view.ViewProj();
-			base.invViewProj = view.ViewProj().InverseFast();
-			base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast(); // prevViewProj との再投影組
-			base.prevViewProj = view.PrevViewProj();
-			base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
-			base.nearPlane = view.NearPlane();
+			base.viewProj = view.GetViewProj();
+			base.invViewProj = view.GetViewProj().InverseFast();
+			base.invViewProjUnjittered = view.GetUnjitteredViewProj().InverseFast(); // prevViewProj との再投影組
+			base.prevViewProj = view.GetPrevViewProj();
+			base.cameraPos = CameraPositionFromWorldToView(view.GetWorldToView());
+			base.nearPlane = view.GetNearPlane();
 			base.width = width;
 			base.height = height;
-			base.frameIndex = static_cast<uint32_t>(view.FrameIndex() % 64);
+			base.frameIndex = static_cast<uint32_t>(view.GetFrameIndex() % 64);
 			base.stochastic = GCVarSsrStochastic.Get() != 0 ? 1u : 0u;
 			base.maxRoughness = maxRoughness;
 			base.velocitySrv = rhi::InvalidBindlessIndex; // 読むパス(trace / temporal)だけが有効 index を入れる(ゼロ初期化は有効 index 0)
@@ -176,7 +176,7 @@ namespace zen
 		colorDesc.height = height;
 		colorDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		colorDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		output.colorHistory = colorHistory.Import(graph, colorDesc, view.HistoryKey());
+		output.colorHistory = colorHistory.Import(graph, colorDesc, view.GetHistoryKey());
 		const HistoryTextureHandles& frameColorHistory{ output.colorHistory };
 
 		if (!frameColorHistory.valid)
@@ -192,7 +192,7 @@ namespace zen
 		base.thickness = (std::max)(GCVarSsrThickness.Get(), 0.01f);
 		base.maxSteps = static_cast<uint32_t>(std::clamp(GCVarSsrMaxSteps.Get(), 8, 256));
 		base.quadShareRoughness = GCVarSsrQuadShareRoughness.Get();
-		const uint32_t* quadOffset{ kQuadOffsets[view.FrameIndex() % 4] };
+		const uint32_t* quadOffset{ kQuadOffsets[view.GetFrameIndex() % 4] };
 		base.quadOffsetX = quadOffset[0];
 		base.quadOffsetY = quadOffset[1];
 		base.traceAblation = static_cast<uint32_t>((std::max)(GCVarSsrTraceAblation.Get(), 0));
@@ -250,10 +250,10 @@ namespace zen
 				return desc;
 			};
 			// term と分散 / 法線 / 深度は同じ key で import する(初回・リサイズ・無効化は 4 つとも同時)。
-			denoiserFrame.term = ssrHistory.Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey());
-			denoiserFrame.moments = denoiser.moments->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16_Float), view.HistoryKey());
-			denoiserFrame.surface = denoiser.surface->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.HistoryKey());
-			denoiserFrame.depth = denoiser.depth->Import(graph, makeHistoryDesc(rhi::TextureFormat::R32_Float), view.HistoryKey());
+			denoiserFrame.term = ssrHistory.Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.GetHistoryKey());
+			denoiserFrame.moments = denoiser.moments->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16_Float), view.GetHistoryKey());
+			denoiserFrame.surface = denoiser.surface->Import(graph, makeHistoryDesc(rhi::TextureFormat::R16G16B16A16_Float), view.GetHistoryKey());
+			denoiserFrame.depth = denoiser.depth->Import(graph, makeHistoryDesc(rhi::TextureFormat::R32_Float), view.GetHistoryKey());
 			denoiserFrame.historyValid = denoiserFrame.term.valid && denoiserFrame.moments.valid && denoiserFrame.surface.valid && denoiserFrame.depth.valid;
 			rhi::TextureDesc flagsDesc{};
 			flagsDesc.width = tilesX;
@@ -499,10 +499,10 @@ namespace zen
 		const RGTextureHandle prefilteredMoments{ graph.CreateTexture(u8"SsrDenoisePrefilteredMoments", makeDesc(rhi::TextureFormat::R16G16_Float, width, height)) };
 
 		dnsgen::gSsrDenoiseCB base{};
-		base.invViewProjUnjittered = view.UnjitteredViewProj().InverseFast();
-		base.prevViewProj = view.PrevViewProj();
-		base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
-		base.nearPlane = view.NearPlane();
+		base.invViewProjUnjittered = view.GetUnjitteredViewProj().InverseFast();
+		base.prevViewProj = view.GetPrevViewProj();
+		base.cameraPos = CameraPositionFromWorldToView(view.GetWorldToView());
+		base.nearPlane = view.GetNearPlane();
 		base.width = width;
 		base.height = height;
 		base.avgWidth = avgWidth;
@@ -667,7 +667,7 @@ namespace zen
 		termDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		termDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle resolved{ graph.CreateTexture(u8"SsrResolved", termDesc) };
-		const HistoryTextureHandles ssrHistoryHandles{ history.Import(graph, termDesc, view.HistoryKey()) };
+		const HistoryTextureHandles ssrHistoryHandles{ history.Import(graph, termDesc, view.GetHistoryKey()) };
 		base.historyValid = ssrHistoryHandles.valid ? 1u : 0u;
 
 		const uint32_t groupsX{ (width + 7) / 8 };

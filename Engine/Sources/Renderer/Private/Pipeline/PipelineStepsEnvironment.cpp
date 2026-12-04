@@ -186,8 +186,8 @@ namespace zen
 
 				// per-view 定数(transient)。テンポラル系は使わないので prev は現在値。
 				shadergen::gViewParamsCB perView{};
-				perView.viewProj = faceView.ViewProj();
-				perView.invViewProj = faceView.ViewProj().InverseFast();
+				perView.viewProj = faceView.GetViewProj();
+				perView.invViewProj = faceView.GetViewProj().InverseFast();
 				std::memcpy(&perView.cameraWorldPos, &probePosition, sizeof(perView.cameraWorldPos));
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;

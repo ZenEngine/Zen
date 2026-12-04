@@ -102,10 +102,10 @@ namespace zen
 				// 曲線の当たり(Ctrl+クリックで点を足す)。見えている線(SplineVisualizer)と同じ刻みの折れ線。
 				constexpr uint32_t kSteps{ SplineCurve::kSamplesPerSegment };
 				const uint32_t steps{ curve.NumSegments() * kSteps };
-				Vector3f previous{ ToWorldPoint(world, curve.Position(0.0f)) };
+				Vector3f previous{ ToWorldPoint(world, curve.GetPositionAtKey(0.0f)) };
 				for (uint32_t step{ 0 }; step < steps; ++step)
 				{
-					const Vector3f current{ ToWorldPoint(world, curve.Position(static_cast<float>(step + 1) / static_cast<float>(kSteps))) };
+					const Vector3f current{ ToWorldPoint(world, curve.GetPositionAtKey(static_cast<float>(step + 1) / static_cast<float>(kSteps))) };
 					context.AddSegmentProxy(previous, current, kCurvePickPx, MakeProxyId(ProxyKind::Segment, step));
 					previous = current;
 				}
@@ -113,7 +113,7 @@ namespace zen
 				for (uint32_t i{ 0 }; i < curve.NumPoints(); ++i)
 				{
 					const bool isSelectedPoint{ hasSelection && i == _point };
-					const Vector3f position{ ToWorldPoint(world, curve.PointPosition(i)) };
+					const Vector3f position{ ToWorldPoint(world, curve.GetPositionAtPoint(i)) };
 					drawBox(position, isSelectedPoint ? kSelectedPointHalfPx : kPointHalfPx,
 						isSelectedPoint && _kind == ProxyKind::Point ? kSplineEditVisualizerSelectedColor : kPointColor);
 					context.AddPointProxy(position, kHandlePickPx, MakeProxyId(ProxyKind::Point, i));
@@ -160,7 +160,7 @@ namespace zen
 					const float key{ (static_cast<float>(index) + click.segmentT) / static_cast<float>(SplineCurve::kSamplesPerSegment) };
 					const uint32_t segment{ static_cast<uint32_t>(std::floor(key)) };
 					SplinePoint point{};
-					point.position = spline.Curve().Position(key);
+					point.position = spline.Curve().GetPositionAtKey(key);
 					point.type = SplinePointType::Auto;
 					spline.InsertPoint(segment + 1, point);
 					Select(segment + 1, ProxyKind::Point);
@@ -221,8 +221,8 @@ namespace zen
 				const SplineCurve& curve{ spline.Curve() };
 				SplinePoint point{ spline.Point(_point) };
 				// 手で触る接線の起点は確定済みの値(Auto は計算値)= 種類を変えても形が跳ねない。
-				const Vector3f arrive{ curve.ArriveTangent(_point) };
-				const Vector3f leave{ curve.LeaveTangent(_point) };
+				const Vector3f arrive{ curve.GetArriveTangentAtPoint(_point) };
+				const Vector3f leave{ curve.GetLeaveTangentAtPoint(_point) };
 
 				if (_kind == ProxyKind::Point)
 				{
@@ -314,13 +314,13 @@ namespace zen
 			[[nodiscard]] static Vector3f HandleWorldPosition(const SplineCurve& curve, const WorldTransform& world,
 				const uint32_t point, const ProxyKind kind)
 			{
-				const Vector3f position{ curve.PointPosition(point) };
+				const Vector3f position{ curve.GetPositionAtPoint(point) };
 				switch (kind)
 				{
 				case ProxyKind::ArriveTangent:
-					return ToWorldPoint(world, position - curve.ArriveTangent(point) * kTangentHandleScale);
+					return ToWorldPoint(world, position - curve.GetArriveTangentAtPoint(point) * kTangentHandleScale);
 				case ProxyKind::LeaveTangent:
-					return ToWorldPoint(world, position + curve.LeaveTangent(point) * kTangentHandleScale);
+					return ToWorldPoint(world, position + curve.GetLeaveTangentAtPoint(point) * kTangentHandleScale);
 				default:
 					return ToWorldPoint(world, position);
 				}

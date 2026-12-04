@@ -44,8 +44,8 @@ namespace zen
 	RGTextureHandle MotionBlurPass::AddPasses(RenderGraph& graph, const MotionBlurInputs& inputs,
 		const MotionBlurParams& settings, const RenderView& view, const bool debugView)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		if (width < 16 || height < 16 || !inputs.sceneColor.IsValid() || !inputs.sceneDepth.IsValid()
 			|| !inputs.velocity.IsValid())
 		{
@@ -77,7 +77,7 @@ namespace zen
 		base.shutterScale = (std::clamp)(settings.shutterFraction, 0.0f, 2.0f) * (std::clamp)(settings.amount, 0.0f, 1.0f); // amount = 速度の倍率(0 = ブラーなし)
 		// タイル ≥ 最大半径が NeighborMax の前提(半径がタイルを越えると隣の隣の速度を取りこぼす)。
 		base.maxRadius = (std::clamp)(settings.maxRadiusPixels, 1.0f, static_cast<float>(kTileSize));
-		base.cameraNear = view.NearPlane();
+		base.cameraNear = view.GetNearPlane();
 		base.debugView = debugView ? 1.0f : 0.0f;
 		base.colorSrv = base.depthSrv = base.velocitySrv = base.velocityPxUav = base.velocityPxSrv = kInvalidSrv;
 		base.tileUav = base.tileSrv = base.neighborUav = base.outputUav = kInvalidSrv;
@@ -98,7 +98,7 @@ namespace zen
 				data.srv1 = builder.Read(graph.CreateSRV(inputs.velocity));
 				data.uav0 = builder.Write(graph.CreateUAV(velocityPx));
 			},
-			[device = &_device, pipeline = _setupPipeline, base, viewConstantsVa = view.ViewConstants(), width, height](
+			[device = &_device, pipeline = _setupPipeline, base, viewConstantsVa = view.GetViewConstants(), width, height](
 				const RenderGraphRegistry& registry, const PassData& data, rhi::CommandContext& ctx)
 			{
 				mbgen::gMbCB constants{ base };

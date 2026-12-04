@@ -93,12 +93,9 @@ namespace zen
 	extern CVarFloat GCVarOceanMeshPixelsPerQuad;
 	extern CVarInt GCVarOceanSkirt;
 	extern CVarInt GCVarOceanProfileDisable;
-	extern CVarFloat GCVarShadowDistance;
+	extern CVarFloat GCVarShadowDistanceScale;
 	extern CVarInt GCVarShadowFar;
-	extern CVarFloat GCVarShadowFarDistance;
 	extern CVarFloat GCVarShadowFarNormalBias;
-	extern CVarFloat GCVarShadowFarReceiverHeight;
-	extern CVarFloat GCVarShadowFarCasterReach;
 	extern CVarInt GCVarShadowVisualize;
 	extern CVarInt GCVarShadowSdsm;
 	extern CVarInt GCVarShadowSdsmGpu;
@@ -143,7 +140,7 @@ namespace zen
 	*/
 	[[nodiscard]] AaMode EffectiveAaMode(const RenderViewSettings& settings);
 
-	/** RenderView からの糖衣(呼び出し側の view.Settings() を省く)。 */
+	/** RenderView からの糖衣(呼び出し側の view.GetSettings() を省く)。 */
 	[[nodiscard]] AaMode EffectiveAaMode(const RenderView& view);
 	/** テンポラル蓄積(TAA または外部アップスケーラ)が velocity を要るモードか。 */
 	[[nodiscard]] inline bool IsTemporalVelocityWanted(const AaMode mode) noexcept

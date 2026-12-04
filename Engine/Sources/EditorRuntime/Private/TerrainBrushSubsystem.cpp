@@ -495,7 +495,7 @@ namespace zen
 			return false;
 		}
 		const RenderView view{ BuildRenderView(*camera, width, height) };
-		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		const Matrix44f invViewProj{ view.GetViewProj().InverseFast() };
 		Vector3f origin{}, dir{};
 		RayFromUv(invViewProj, *camera, px / static_cast<float>(width), py / static_cast<float>(height), origin, dir);
 		// ハイトフィールドのレイマーチ(固定歩幅 → 符号反転で二分)。編集中の高さは物理高さ(ストローク終了ごとに更新)。

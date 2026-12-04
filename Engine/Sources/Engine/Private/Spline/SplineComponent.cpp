@@ -130,8 +130,8 @@ namespace zen
 		SplinePoint& point{ _points[index] };
 		if (index < curve.NumPoints())
 		{
-			point.arriveTangent = curve.ArriveTangent(index);
-			point.leaveTangent = curve.LeaveTangent(index);
+			point.arriveTangent = curve.GetArriveTangentAtPoint(index);
+			point.leaveTangent = curve.GetLeaveTangentAtPoint(index);
 		}
 		point.type = type;
 		Invalidate();
@@ -272,23 +272,23 @@ namespace zen
 
 	Vector3f SplineComponent::GetLocationAtKey(const float key, const SplineSpace space) const
 	{
-		return ToSpacePoint(Curve().Position(key), space);
+		return ToSpacePoint(Curve().GetPositionAtKey(key), space);
 	}
 
 	Vector3f SplineComponent::GetTangentAtKey(const float key, const SplineSpace space) const
 	{
-		return ToSpaceVector(Curve().Tangent(key), space);
+		return ToSpaceVector(Curve().GetTangentAtKey(key), space);
 	}
 
 	Vector3f SplineComponent::GetDirectionAtKey(const float key, const SplineSpace space) const
 	{
 		const SplineCurve& curve{ Curve() };
-		Vector3f direction{ curve.Tangent(key) };
+		Vector3f direction{ curve.GetTangentAtKey(key) };
 		if (direction.LengthSquared() < 1.0e-12f)
 		{
 			// 接線が潰れている(Constant 区間・重なった点): 前後の位置の差で向きを拾う。
 			constexpr float kProbe{ 1.0e-3f };
-			direction = curve.Position(key + kProbe) - curve.Position(key - kProbe);
+			direction = curve.GetPositionAtKey(key + kProbe) - curve.GetPositionAtKey(key - kProbe);
 		}
 		direction = ToSpaceVector(direction, space);
 		const float length{ direction.Length() };

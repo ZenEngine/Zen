@@ -109,7 +109,7 @@ namespace zen
 			{
 				return {};
 			}
-			const Frustum frustum{ Frustum::FromViewProjection<DepthConvention::Reversed>(view.ViewProj()) };
+			const Frustum frustum{ Frustum::FromViewProjection<DepthConvention::Reversed>(view.GetViewProj()) };
 			size_t kept{ 0 };
 			for (const BoxSphereBounds& box : bounds)
 			{
@@ -164,7 +164,7 @@ namespace zen
 			meshletShadowProduct->context.sceneDepth = gbufferProduct.textures.depth;
 			meshletShadowProduct->context.sceneWidth = ctx.width;
 			meshletShadowProduct->context.sceneHeight = ctx.height;
-			meshletShadowProduct->context.invMainViewProj = view.ViewProj().InverseFast();
+			meshletShadowProduct->context.invMainViewProj = view.GetViewProj().InverseFast();
 			// 深度に無い受光面(Docs/Design/ShadowReceiverReprojectionGpuFit.md §7): 半透明・水面の packet(CollectDrawLists が
 			// 同じ条件で集めた ShadowReceiver リスト)と、粒・髪の世界の境界箱(主ビューの視錐台と交わるもの)。
 			if (GCVarShadowMeshletOcclusionForwardReceivers.Get() != 0)
@@ -183,7 +183,9 @@ namespace zen
 			const DirectionalLightFeature& dirFeature{ scene->GetDirectionalLightFeature() };
 			if (dirFeature.TryGetFirstLight(sun) && dirFeature.FirstLightCastsShadows())
 			{
-				_shadowRenderer->Settings().distance = GCVarShadowDistance.Get();
+				// 影の範囲は太陽のライトが持つ場面の値。CVar は品質用の倍率だけを掛ける。
+				const DirectionalLightShadowSettings sunShadowSettings{ dirFeature.FirstLightShadowSettings() };
+				_shadowRenderer->Settings().distance = sunShadowSettings.distance * (std::max)(GCVarShadowDistanceScale.Get(), 0.0f);
 				_shadowRenderer->Settings().sdsm = GCVarShadowSdsm.Get() != 0;
 				// 真 SDSM(r.Shadow.SDSM.Gpu): 今フレームのシーン深度を渡すと GPU フィット(遅延ゼロ)。
 				// AddShadowPasses は G-Buffer の後に呼ばれる(Render のステージ順)前提。
@@ -218,11 +220,11 @@ namespace zen
 				if (GCVarShadowFar.Get() != 0 && sunShadow.count > 0)
 				{
 					FarShadowSettings& farSettings{ _farShadowRenderer->Settings() };
-					farSettings.distance = GCVarShadowFarDistance.Get();
+					farSettings.distance = sunShadowSettings.farDistance;
 					farSettings.normalBiasScale = GCVarShadowFarNormalBias.Get();
-					farSettings.receiverHeightMargin = GCVarShadowFarReceiverHeight.Get();
-					farSettings.casterReach = GCVarShadowFarCasterReach.Get();
-					shadowMaps.farShadow = _farShadowRenderer->AddPass(graph, scene->GetTerrainFeature(), view.CameraPosition(), sunDirection);
+					farSettings.receiverHeightMargin = sunShadowSettings.farReceiverHeight;
+					farSettings.casterReach = sunShadowSettings.farCasterReach;
+					shadowMaps.farShadow = _farShadowRenderer->AddPass(graph, scene->GetTerrainFeature(), view.GetCameraPosition(), sunDirection);
 				}
 			}
 		}

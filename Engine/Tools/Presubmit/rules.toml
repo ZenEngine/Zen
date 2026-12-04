@@ -116,6 +116,32 @@ pattern = '\b(?:CreateFileA|CreateFile2A|LoadLibraryA|LoadLibraryExA|GetModuleFi
 hit = ['HMODULE module = LoadLibraryA("x.dll");', "::OutputDebugStringA(text);"]
 miss = ["LoadLibraryW(path);", "GetProcAddress(module, name);", "// CreateFileA は使わない"]
 
+[[rule]]
+id = "cpp-no-raw-command-line"
+message = "起動引数は CommandLine::Get() で読む(生のコマンド行を走査しない)。CVar の値は --cvars、コンソール行は --exec-at で渡せるので、同じ働きの引数を足さない。テスト exe も main が ParseProcess を呼んでいる(AGENTS.md §3)"
+extensions = [".h", ".hpp", ".cpp", ".cc", ".cxx", ".inl"]
+paths = ["Engine/Sources/**", "Engine/Plugins/**", "Engine/Tools/**", "Samples/**"]
+exclude = [
+    "Engine/Sources/Editor/**",
+    # 定義と、その走査自体のテスト。
+    "Engine/Sources/Core/Public/ZnCore/PlatformBase/PlatformBaseMisc.h",
+    "Engine/Sources/Core/Public/ZnCore/Windows/WindowsMisc.h",
+    "Engine/Sources/Core/Private/Windows/WindowsMisc.cpp",
+    "Engine/Sources/Core/Private/Misc/CommandLine.cpp",
+    "Engine/Sources/CoreTests/Private/CommandLineTest.cpp",
+]
+view = "code"
+pattern = '\bFind(?:CommandLineOption|OptionInCommandLine)\s*\(|\bGetCommandLineW\s*\('
+hit = [
+    'if (PlatformMisc::FindCommandLineOption(L"--river-flow-dump", nullptr, 0))',
+    "const wchar_t* line{ ::GetCommandLineW() };",
+]
+miss = [
+    'if (CommandLine::Get().HasOption(u8"river-flow-dump"))',
+    "// FindCommandLineOption は使わない",
+    'return PlatformMisc::FindCommandLineOption(L"--require-gpu", nullptr, 0); // presubmit-allow(cpp-no-raw-command-line): 入口の初期化に頼らない',
+]
+
 # ---- C++ / Slang ------------------------------------------------------------------------------------------------------
 
 [[rule]]
@@ -245,6 +271,28 @@ view = "comments"
 pattern = '(?:UE[0-9]?|Unreal(?:\s*Engine)?|Unity|Godot|O3DE|Frostbite|CryEngine)\s*[0-9.]*\s*(?:風|ライク|流の|相当|(?i:-?like\b|-?style\b))'
 hit = ["// UE風のアクタモデル", "// Unity-like なコンポーネント", "/* Unreal 相当の挙動 */"]
 miss = ["// Unity build でまとめる", 'Log(u8"UE風");', "// .pak(v1〜v11)を読む"]
+
+# ---- 公開ヘッダのコメントの書き方(AGENTS.md §3)-----------------------------------------------------------------------
+
+[[rule]]
+id = "cpp-public-header-comment-markup"
+message = "公開ヘッダのコメントに **太字** と → を使わない。文で書く(AGENTS.md §3。見本 = ZnEngine/Spline/SplineCurve.h)"
+extensions = [".h", ".hpp", ".inl"]
+paths = ["Engine/Sources/**/Public/**", "Engine/Plugins/**/Public/**"]
+view = "comments"
+pattern = '\*\*[^\s*/][^*]*\*\*|→'
+hit = [
+    "/** 制御点列から組み立てた**評価用のスプライン**。 */",
+    "/** 弧長 → キー(0..Length にクランプ)。 */",
+    "// 区間 = 点 index → 次の点",
+]
+miss = [
+    "/** 曲線の全長を取得します */",
+    "/**",
+    " * @param points          制御点の配列。空の場合は空の曲線になります",
+    "const float a{ b ** c }; // 値を掛ける",
+    'Log(u8"A → B");',
+]
 
 # ---- エディタ(C#)------------------------------------------------------------------------------------------------------
 

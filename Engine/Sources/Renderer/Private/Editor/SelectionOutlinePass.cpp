@@ -85,8 +85,8 @@ namespace zen
 			return ldrColor; // 選択なし = 何もしない(パスも積まない。HasSelection ゲートは mask 側)
 		}
 
-		const uint32_t width{ view.OutputWidth() };  // LDR(出力解像度)へ合成するマスク
-		const uint32_t height{ view.OutputHeight() };
+		const uint32_t width{ view.GetOutputWidth() };  // LDR(出力解像度)へ合成するマスク
+		const uint32_t height{ view.GetOutputHeight() };
 
 		// 選択マスク(R8_Unorm、クリア 0)。
 		rhi::TextureDesc maskDesc{};
@@ -112,7 +112,7 @@ namespace zen
 				passData.mask = builder.UseColorTarget(graph.CreateRTV(maskTexture), rhi::RenderTargetAction::Clear_Store);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[pipeline = _maskPipeline, viewConstantsVa = view.ViewConstantsUnjittered()](
+			[pipeline = _maskPipeline, viewConstantsVa = view.GetViewConstantsUnjittered()](
 				const RenderGraphRegistry& /*registry*/, const MaskPassData& passData, rhi::CommandContext& commandContext)
 			{
 				commandContext.SetPipeline(pipeline);             // 全 packet 共通(set-once)

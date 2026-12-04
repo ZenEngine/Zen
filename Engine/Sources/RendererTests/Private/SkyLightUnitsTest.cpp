@@ -532,8 +532,8 @@ namespace zen::test
 			system.GetUploads().Flush();
 			{
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = Vector3f{ 0.0f, 1.0f, 0.0f };
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;

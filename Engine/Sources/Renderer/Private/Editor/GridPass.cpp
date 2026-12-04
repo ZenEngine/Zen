@@ -65,7 +65,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(sceneColor).format), viewConstantsVa = view.ViewConstantsUnjittered(), settings,
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(sceneColor).format), viewConstantsVa = view.GetViewConstantsUnjittered(), settings,
 				orthographic](
 				const RenderGraphRegistry& registry, const GridPassData& passData, rhi::CommandContext& commandContext)
 			{

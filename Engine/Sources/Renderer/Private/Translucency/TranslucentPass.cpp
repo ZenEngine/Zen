@@ -172,8 +172,8 @@ namespace zen
 		// 層(TranslucencyPass.md §10): rgb = premultiplied の色(クリア 0)/ a = 透過率(クリア 1。PSO が dst.a × (1 − src.a) で蓄積)。
 		// 形式は SceneColorHdr と同じ(半透明 forward PSO の RTV 契約を共有する)。
 		rhi::TextureDesc layerDesc{};
-		layerDesc.width = view.Width();
-		layerDesc.height = view.Height();
+		layerDesc.width = view.GetWidth();
+		layerDesc.height = view.GetHeight();
 		layerDesc.format = kSceneColorHdrFormat;
 		layerDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		layerDesc.clearColor[0] = 0.0f;
@@ -224,7 +224,7 @@ namespace zen
 				DeclareTranslucentLightingReads(builder, graph, lighting, rhi::PipelineAccess::SrvPixel, passData.lighting);
 				passData.packets = Span<const DrawPacket>{ packets.data(), packets.size() };
 			},
-			[device = &_device, width = view.Width(), height = view.Height(), lighting](
+			[device = &_device, width = view.GetWidth(), height = view.GetHeight(), lighting](
 				const RenderGraphRegistry& registry, const TranslucentPassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gTranslucentPassCB constants{};

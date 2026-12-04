@@ -30,15 +30,9 @@ namespace zen
 
 	namespace
 	{
-		// チューニング CVar(有効/無効の r.SSS は RenderPipeline 側 = パスを積むか自体のゲート)。
-		// 既定のプロファイル(表の枠 0): 距離はワールド(m)。RadiusCm が赤の拡散距離 d_R、G/B はその比率。
-		// 既定 0.3cm = 実頭部(LeePerrySmith)の目視で合わせた値(SubsurfaceScattering.md §8.12)。
-		static CVarFloat GCVarSssRadiusCm(u8"r.SSS.RadiusCm", 0.3f,
-			u8"肌 SSS の拡散距離(赤チャネル d、cm)。大きいほど広くぼける");
-		static CVarFloat GCVarSssGreenRatio(u8"r.SSS.GreenRatio", 0.35f,
-			u8"緑チャネルの拡散距離 / 赤(肌は赤が最も深く散乱する)");
-		static CVarFloat GCVarSssBlueRatio(u8"r.SSS.BlueRatio", 0.2f,
-			u8"青チャネルの拡散距離 / 赤");
+		// ぼかしの品質と方式の CVar(有効/無効の r.SSS は RenderPipeline 側 = パスを積むか自体のゲート)。
+		// 見た目の値(拡散距離・透過・厚み・二層鏡面)は CVar にしない: プロファイル資産(Zen.SubsurfaceProfile)が持ち、
+		// 資産を割り当てていない材質は既定のプロファイル(SubsurfaceProfile / SubsurfaceProfileGpu の既定値)で描く。
 		static CVarInt GCVarSssQuality(u8"r.SSS.Quality", 2,
 			u8"肌 SSS の品質段(0 = 分離型 11 タップ / 1 = 分離型 17 タップ / 2 = 円盤 上限 24 / 3 = 円盤 上限 48)");
 		static CVarInt GCVarSssMethod(u8"r.SSS.Method", -1,
@@ -53,20 +47,8 @@ namespace zen
 			u8"半径サンプルの CDF 上限(裾の切り捨て。0.97 ≈ 9.66d = 拡散距離の約 9.7 倍まで集める)");
 		static CVarFloat GCVarSssDepthReject(u8"r.SSS.DepthReject", 3.0f,
 			u8"深度差の棄却距離(d の倍数)。小さいと輪郭で鋭く切れ、大きいと前後の肌が混ざる");
-		static CVarFloat GCVarSssTransmission(u8"r.SSS.Transmission", 1.0f,
-			u8"背面光の透過強度(0 = 無効)。厚みピンが薄いほど耳・鼻が透ける");
-		static CVarFloat GCVarSssThicknessCm(u8"r.SSS.ThicknessCm", 2.0f,
-			u8"マテリアルの追加厚み 1.0 に対応する実距離(cm)");
 		static CVarFloat GCVarSssAmbientTransmission(u8"r.SSS.AmbientTransmission", 0.5f,
 			u8"環境光の透過の強さ(0 = 無効)。厚みピンのある肌が、影・屋内でも裏からの環境光で透ける");
-		static CVarFloat GCVarSssShadowThickness(u8"r.SSS.ShadowThickness", 1.0f,
-			u8"シャドウマップ深度差から求める透過厚みの倍率(0 = 使わず追加厚みのみ)");
-		static CVarFloat GCVarSssRoughness0(u8"r.SSS.Roughness0", 0.75f,
-			u8"肌の二層鏡面: ローブ 0(鋭い方)の粗さ倍率");
-		static CVarFloat GCVarSssRoughness1(u8"r.SSS.Roughness1", 1.3f,
-			u8"肌の二層鏡面: ローブ 1(広い方)の粗さ倍率");
-		static CVarFloat GCVarSssLobeMix(u8"r.SSS.LobeMix", 0.85f,
-			u8"肌の二層鏡面: ローブ 1 の重み(0 = 単層 GGX)");
 	}
 
 	SubsurfaceScatteringPass::SubsurfaceScatteringPass(rhi::Device& device, ShaderLibrary& shaders, PsoCache& psoCache)
@@ -172,39 +154,14 @@ namespace zen
 		return settings;
 	}
 
-	SubsurfaceProfileGpu SubsurfaceScatteringPass::CurrentProfileGpu()
+	SubsurfaceProfileGpu SubsurfaceScatteringPass::DefaultProfileGpu()
 	{
-		// CVar に無い項目(境界の色・透過の色/法線の歪み・アルベドの掛け方)は SubsurfaceProfileGpu の既定値 = v1 と同じ見た目。
-		const SubsurfaceProfile profile{ CurrentProfile() };
-		SubsurfaceProfileGpu gpu{};
-		gpu.diffusionDistance[0] = profile.diffusionDistanceWs.GetX();
-		gpu.diffusionDistance[1] = profile.diffusionDistanceWs.GetY();
-		gpu.diffusionDistance[2] = profile.diffusionDistanceWs.GetZ();
-		gpu.transmission = profile.transmissionScale;
-		gpu.thicknessScale = profile.thicknessScaleWs;
-		gpu.shadowThickness = profile.shadowThicknessScale;
-		gpu.roughness0 = profile.specularLobe.GetX();
-		gpu.roughness1 = profile.specularLobe.GetY();
-		gpu.lobeMix = profile.specularLobe.GetZ();
-		return gpu;
+		return SubsurfaceProfileGpu{};
 	}
 
-	SubsurfaceProfile SubsurfaceScatteringPass::CurrentProfile()
+	SubsurfaceProfile SubsurfaceScatteringPass::DefaultProfile()
 	{
-		SubsurfaceProfile profile{};
-		const float radiusWs{ (std::max)(GCVarSssRadiusCm.Get(), 0.01f) * 0.01f };
-		// G/B は赤以下にクランプ(x = 最大 = 半径サンプリングの基準 d0 という Slang 側の前提)。
-		const float g{ std::clamp(GCVarSssGreenRatio.Get(), 0.01f, 1.0f) };
-		const float b{ std::clamp(GCVarSssBlueRatio.Get(), 0.01f, 1.0f) };
-		profile.diffusionDistanceWs = Vector3f{ radiusWs, radiusWs * g, radiusWs * b };
-		profile.transmissionScale = (std::max)(GCVarSssTransmission.Get(), 0.0f);
-		profile.thicknessScaleWs = (std::max)(GCVarSssThicknessCm.Get(), 0.0f) * 0.01f;
-		profile.shadowThicknessScale = (std::max)(GCVarSssShadowThickness.Get(), 0.0f);
-		profile.specularLobe = Vector3f{
-			std::clamp(GCVarSssRoughness0.Get(), 0.05f, 4.0f),
-			std::clamp(GCVarSssRoughness1.Get(), 0.05f, 4.0f),
-			std::clamp(GCVarSssLobeMix.Get(), 0.0f, 1.0f) };
-		return profile;
+		return SubsurfaceProfile{};
 	}
 
 	RGTextureHandle SubsurfaceScatteringPass::CreateDiffuseTexture(RenderGraph& graph, uint32_t width, uint32_t height)
@@ -223,19 +180,19 @@ namespace zen
 		const uint32_t temporalNoiseIndex, const uint32_t profileBufferSrv, const uint32_t kernelBufferSrv,
 		const SubsurfaceBlurSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		// 射影から深度線形化と tanHalfFov を取る(SSAOPass::UpdateGtaoConstants と同じ規約。
 		// 無限遠 reverse-Z: viewZ = mul / (add - depth) = near / depth)。
-		const Matrix44f& proj{ view.ViewToClip() };
+		const Matrix44f& proj{ view.GetViewToClip() };
 		const float depthLinearizeMul{ -proj.GetColumn(3).GetZ() };
 		float depthLinearizeAdd{ proj.GetColumn(2).GetZ() };
 		if (depthLinearizeMul * depthLinearizeAdd < 0.0f)
 		{
 			depthLinearizeAdd = -depthLinearizeAdd;
 		}
-		const SubsurfaceProfile profile{ CurrentProfile() };
+		const SubsurfaceProfile profile{ DefaultProfile() };
 
 		// 入力の添字(テクスチャ・核)以外は全パス共通。
 		sssgen::gSssCB base{};
@@ -343,7 +300,7 @@ namespace zen
 					passData.tileArgs = builder.Read(tileArgs, rhi::PipelineAccess::IndirectArgs);
 					(void)builder.UseColorTarget(graph.CreateRTV(target), action);
 				},
-				[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), base, outputScale, inputDivisor](
+				[device = &_device, pipeline, viewConstantsVa = view.GetViewConstants(), base, outputScale, inputDivisor](
 					const RenderGraphRegistry& registry, const SssPassData& passData, rhi::CommandContext& commandContext)
 				{
 					sssgen::gSssCB constants{ base };

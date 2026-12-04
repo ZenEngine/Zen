@@ -384,7 +384,7 @@ namespace zen
 	void EditorIconFeature::CollectDrawPackets(RenderView& view)
 	{
 		// 表示の真実は per-view 設定。false なら 3 リストとも提出しない(非表示アイコンはクリックも奪わない)。
-		if (!view.Settings().showEditorIcons || _icons.size() == 0)
+		if (!view.GetSettings().showEditorIcons || _icons.size() == 0)
 		{
 			return;
 		}
@@ -396,8 +396,8 @@ namespace zen
 			return;
 		}
 
-		const float viewportWidth{ static_cast<float>(view.Width()) };
-		const float viewportHeight{ static_cast<float>(view.Height()) };
+		const float viewportWidth{ static_cast<float>(view.GetWidth()) };
+		const float viewportHeight{ static_cast<float>(view.GetHeight()) };
 		const uint32_t atlasWidth{ kAtlasCols * kCellSize };
 		const uint32_t atlasHeight{ AtlasRows(_atlasCells) * kCellSize };
 
@@ -424,7 +424,7 @@ namespace zen
 			{
 				// sortKey = 奥→手前(アルファ合成順)。view 深度 = clip.w(正の float はビットパターンが
 				// 大小順を保つ)を反転して昇順ソートに乗せる。カメラ背後(w<=0)は VS 側で退化する。
-				const Vector4f clip{ view.ViewProj() * Vector4f{
+				const Vector4f clip{ view.GetViewProj() * Vector4f{
 					icon.desc.position.GetX(), icon.desc.position.GetY(), icon.desc.position.GetZ(), 1.0f } };
 				const float depth{ (std::max)(clip.GetW(), 0.0f) };
 				uint32_t depthBits{ 0 };

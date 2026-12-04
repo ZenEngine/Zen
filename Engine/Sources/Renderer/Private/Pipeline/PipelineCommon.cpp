@@ -13,7 +13,7 @@ namespace zen
 	CVarInt GCVarHzbMip(u8"r.Hzb.Mip", 0, u8"Hi-Z 可視化で表示するミップレベル(0=最詳細)");
 	CVarInt GCVarAutoExposure(u8"r.AutoExposure", 1, u8"自動露出: 0=Manual へ強制(ExposureParams.manualEV100 を使う) 1=設定に従う");
 	CVarFloat GCVarExposureCompensation(u8"r.AutoExposure.Compensation", 0.0f,
-		u8"露出補正(EV。+で明るく)。シーンごとの見た目チューニング用");
+		u8"開発用の露出の差分(EV。+で明るく)。設定の補正(ExposureParams.compensationEV)へ足す。場面の明るさはここに置かず、PostProcessVolume / カメラの露出補正に持たせる");
 	CVarInt GCVarSkyLight(u8"r.SkyLight", 1, u8"スカイライト(空からのIBL): 0=Off 1=On");
 	CVarInt GCVarSsaoQuality(u8"r.SSAO.Quality", 2, // 既定 Medium(2 スライス×2 ステップ)。High はフル解像度だと
 		// 3K で 2.4ms・遅延ライティングの 1.8 倍を食っていた(2026-09-09 実測)。
@@ -176,13 +176,13 @@ namespace zen
 		u8"32=空SH 64=太陽鏡面 128=スペキュラAA / 256=泡レース 512=泡全体 1024=カスケード0のみ 2048=傾き分散表)。見た目は壊れる");
 	CVarFloat GCVarOceanMeshPixelsPerQuad(u8"r.Ocean.MeshPixelsPerQuad", 16.0f, // 1080p/60° で 117 ノード・96 万三角形(12 だと s 1.22 ≈ 320 ノード・260 万)
 		u8"水面メッシュの目標密度(1 quad の投影 px)。LOD の分割距離を解像度/FOV から決める。小さいほど細かく重い。0 = コンポーネントの lodDistanceScale のみ");
-	CVarFloat GCVarShadowDistance(u8"r.Shadow.Distance", 60.0f, u8"シャドウの最大距離(m)。以遠はフェード(遠景影が有効なら遠景へつなぐ)");
+	// 影の範囲(近景の距離・遠景の受光範囲・高さの余白・キャスタを探す距離)は場面の値 = DirectionalLightComponent が持つ。
+	// CVar は品質で変える倍率だけ。
+	CVarFloat GCVarShadowDistanceScale(u8"r.Shadow.DistanceScale", 1.0f,
+		u8"近景の影が届く距離の倍率(品質用)。距離そのものは平行光源のコンポーネントの Shadow Distance が持つ");
 	// 遠景影(Docs/Design/DistantShadows.md): 近景 CSM の外側を地形だけの正射影深度 1 枚で受ける。
 	CVarInt GCVarShadowFar(u8"r.Shadow.Far", 1, u8"遠景影(地形カスケード): 0=Off 1=On");
-	CVarFloat GCVarShadowFarDistance(u8"r.Shadow.FarDistance", 1500.0f, u8"遠景影の受光範囲(カメラ中心の半径 m。一辺 = 2 倍)。末尾 10% でフェード");
 	CVarFloat GCVarShadowFarNormalBias(u8"r.Shadow.Far.NormalBias", 1.0f, u8"遠景影の法線オフセット = テクセルサイズ × これ");
-	CVarFloat GCVarShadowFarReceiverHeight(u8"r.Shadow.Far.ReceiverHeight", 300.0f, u8"遠景影で地形より高い受光面(建物・橋)のための深度余白(m)");
-	CVarFloat GCVarShadowFarCasterReach(u8"r.Shadow.Far.CasterReach", 8000.0f, u8"遠景影のキャスタ収集を太陽側へ延ばす上限(m)");
 	CVarInt GCVarShadowVisualize(u8"r.Shadow.Visualize", 0,
 		u8"カスケード可視化(色分けティント 0=赤 1=緑 2=青 3=黄): 0=Off 1=On");
 	CVarInt GCVarShadowSdsm(u8"r.Shadow.SDSM", 1,
@@ -249,18 +249,18 @@ namespace zen
 
 	AaMode EffectiveAaMode(const RenderView& view)
 	{
-		return EffectiveAaMode(view.Settings());
+		return EffectiveAaMode(view.GetSettings());
 	}
 
 	uint32_t TemporalNoiseIndex(const RenderView& view)
 	{
-		return TemporalNoiseIndexFor(EffectiveAaMode(view), view.TemporalAccumulationActive(), view.FrameIndex());
+		return TemporalNoiseIndexFor(EffectiveAaMode(view), view.IsTemporalAccumulationActive(), view.GetFrameIndex());
 	}
 
 	bool TemporalAccumulationRuns(const RenderView& view)
 	{
 		const AaMode mode{ EffectiveAaMode(view) };
-		return mode == AaMode::Taa || (mode == AaMode::External && view.TemporalAccumulationActive());
+		return mode == AaMode::Taa || (mode == AaMode::External && view.IsTemporalAccumulationActive());
 	}
 
 	bool IsOrthographicView(const RenderView& view)

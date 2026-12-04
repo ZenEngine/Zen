@@ -30,8 +30,8 @@ namespace zen::test
 			shadowView.AddDrawPacket(DrawListTags::GBuffer, MakePacket(u8"Shadow.A", 5));
 
 			EXPECT_EQ(mainView.GetName(), StringId{ u8"mainview" });
-			EXPECT_EQ(mainView.GetDrawPacketCount(DrawListTags::GBuffer), 2u);
-			EXPECT_EQ(shadowView.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
+			EXPECT_EQ(mainView.NumDrawPackets(DrawListTags::GBuffer), 2u);
+			EXPECT_EQ(shadowView.NumDrawPackets(DrawListTags::GBuffer), 1u);
 			EXPECT_EQ(mainView.GetDrawList(DrawListTags::GBuffer)[0].debugName, StringId{ u8"opaque.a" });
 			EXPECT_EQ(shadowView.GetDrawList(DrawListTags::GBuffer)[0].debugName, StringId{ u8"shadow.a" });
 		}
@@ -45,8 +45,8 @@ namespace zen::test
 			view.AddDrawPacket(DrawListTags::ShadowDepth, MakePacket(u8"Shadow2", 3));
 
 			// タグ別リストは互いに独立(混ざらない)。
-			EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::GBuffer), 1u);
-			EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::ShadowDepth), 2u);
+			EXPECT_EQ(view.NumDrawPackets(DrawListTags::GBuffer), 1u);
+			EXPECT_EQ(view.NumDrawPackets(DrawListTags::ShadowDepth), 2u);
 			EXPECT_FALSE(view.HasDrawPackets(DrawListTags::Velocity));
 			EXPECT_EQ(view.GetDrawList(DrawListTags::GBuffer)[0].debugName, StringId{ u8"opaque" });
 			EXPECT_EQ(view.GetDrawList(DrawListTags::ShadowDepth)[0].debugName, StringId{ u8"shadow" });

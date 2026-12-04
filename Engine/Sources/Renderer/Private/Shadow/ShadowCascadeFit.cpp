@@ -54,13 +54,13 @@ namespace zen
 	bool BuildCascadeFitParams(const RenderView& mainView, const Vector3f& lightDirection, CascadeFitParams& outParams)
 	{
 		// ---- カメラの基底(world→view から right/up/forward と位置を取り出す)。 ----
-		outParams.cameraPosition = mainView.CameraPosition();
-		outParams.cameraRight = mainView.CameraRight();
-		outParams.cameraUp = mainView.CameraUp();
-		outParams.cameraForward = mainView.CameraForward();
+		outParams.cameraPosition = mainView.GetCameraPosition();
+		outParams.cameraRight = mainView.GetCameraRight();
+		outParams.cameraUp = mainView.GetCameraUp();
+		outParams.cameraForward = mainView.GetCameraForward();
 
 		// ---- 射影パラメータ(tanHalf は view→clip の対角から)。near は RenderView のアクセサを優先。 ----
-		const Matrix44f& p{ mainView.ViewToClip() };
+		const Matrix44f& p{ mainView.GetViewToClip() };
 		const float scaleX{ ProjectionScaleX(p) };
 		const float scaleY{ ProjectionScaleY(p) };
 		if (scaleX == 0.0f || scaleY == 0.0f)
@@ -88,7 +88,7 @@ namespace zen
 		outParams.tanHalfFovX = 1.0f / scaleX;
 		outParams.tanHalfFovY = 1.0f / scaleY;
 		// PerspectiveInfiniteReverseRh では列3 の z 成分 = near。アクセサ値が未設定(<=0)ならこれへフォールバック。
-		const float accessorNear{ mainView.NearPlane() };
+		const float accessorNear{ mainView.GetNearPlane() };
 		outParams.nearPlane = (accessorNear > 0.0f) ? accessorNear : p.GetColumn(3).GetZ();
 		return outParams.nearPlane > 0.0f;
 	}

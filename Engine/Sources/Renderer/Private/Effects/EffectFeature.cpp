@@ -667,7 +667,7 @@ namespace zen
 		bool snapshotTaken{ false };
 
 		// 経過時間(view の時刻の差。巻き戻り・大きな飛びは 0..0.1 秒に丸める)。
-		const double now{ view.TimeSecondsPrecise() };
+		const double now{ view.GetTimeSecondsPrecise() };
 		double dt{ _lastTimeSeconds < 0.0 ? 1.0 / 60.0 : now - _lastTimeSeconds };
 		dt = std::clamp(dt, 0.0, 0.1);
 		if (const float fixedDt{ GCVarEffectFixedDeltaTime.Get() }; fixedDt > 0.0f)
@@ -680,10 +680,10 @@ namespace zen
 			++_frameCounter;
 		}
 
-		const Matrix44f viewProj{ view.ViewProj() };
+		const Matrix44f viewProj{ view.GetViewProj() };
 		const Matrix44f invViewProj{ viewProj.InverseFast() };
-		const uint32_t depthWidth{ view.Width() };
-		const uint32_t depthHeight{ view.Height() };
+		const uint32_t depthWidth{ view.GetWidth() };
+		const uint32_t depthHeight{ view.GetHeight() };
 
 		for (std::unique_ptr<EffectEntry>& entryPtr : _entries)
 		{
@@ -1067,7 +1067,7 @@ namespace zen
 					};
 					LightParams lightBase{};
 					lightBase.viewProj = viewProj;
-					const Vector4f cameraColumn{ view.WorldToView().InverseFast().GetColumn(3) }; // カメラのワールド位置
+					const Vector4f cameraColumn{ view.GetWorldToView().InverseFast().GetColumn(3) }; // カメラのワールド位置
 					lightBase.cameraWorldPos = Vector3f{ cameraColumn.GetX(), cameraColumn.GetY(), cameraColumn.GetZ() };
 					lightBase.parity = 1u - (entry.step & 1u);
 					lightBase.positionOffset = part.layout.displayPosition;
@@ -1527,7 +1527,7 @@ namespace zen
 		ViewExposure exposure{};
 		for (const ViewExposure& entry : _viewExposures)
 		{
-			if (entry.viewId == view.ViewId())
+			if (entry.viewId == view.GetViewId())
 			{
 				exposure = entry;
 			}
@@ -1543,7 +1543,7 @@ namespace zen
 			const Vector3f centerLocal{ (entry.boundsMin + entry.boundsMax) * 0.5f };
 			const Vector4f centerWorld{ entry.state.localToWorld
 				* Vector4f{ centerLocal.GetX(), centerLocal.GetY(), centerLocal.GetZ(), 1.0f } };
-			const Vector4f centerView{ view.WorldToView() * centerWorld };
+			const Vector4f centerView{ view.GetWorldToView() * centerWorld };
 			const float viewDepth{ -centerView.GetZ() }; // RH: 前方 = -Z
 
 			// Renderer ごとに 1 draw(同じ Part の粒を何通りにも描く)。同じ深度なので ID の昇順 = Renderer の並び順に描く。
@@ -1588,7 +1588,7 @@ namespace zen
 				push.gSoftFadeDistance = GCVarEffectSoftFade.Get() != 0 ? renderer.softFadeDistance : 0.0f;
 				push.gMaterialBufferIndex = useMaterial ? materialBufferSrv : 0u;
 				push.gMaterialParamOffset = useMaterial ? renderer.materialParamOffset : 0u;
-				push.gTimeSeconds = view.TimeSeconds();
+				push.gTimeSeconds = view.GetTimeSeconds();
 				push.gSubUVOffset = part.layout.displaySubUV;
 				push.gSubUVColumns = (std::max)(renderer.subUVColumns, 1u);
 				push.gSubUVRows = (std::max)(renderer.subUVRows, 1u);
@@ -1621,7 +1621,7 @@ namespace zen
 				{
 					continue;
 				}
-				packet.state.viewConstants = afterDof ? view.ViewConstantsUnjittered() : view.ViewConstants();
+				packet.state.viewConstants = afterDof ? view.GetViewConstantsUnjittered() : view.GetViewConstants();
 				packet.SetPushConstants(push);
 				view.AddDrawPacket(afterDof ? DrawListTags::TranslucentAfterDof : DrawListTags::Translucent, std::move(packet));
 			}

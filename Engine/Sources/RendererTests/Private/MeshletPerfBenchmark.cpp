@@ -215,11 +215,11 @@ namespace zen::test
 					// 前置インクリメント必須: HistoryTexture::Import は「同一 frameIndex の二重 import」を
 					// assert する契約(printCoverage が使った値の再利用で実際に踏んだ)。
 					view.SetFrameIndex(++frameIndex);
-					view.SetPrevViewProj(view.ViewProj()); // 静止カメラ
+					view.SetPrevViewProj(view.GetViewProj()); // 静止カメラ
 
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.cameraWorldPos = eye;
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
@@ -285,10 +285,10 @@ namespace zen::test
 				view.SetViewTransforms(worldToView, viewToClip);
 				view.SetViewId(1);
 				view.SetFrameIndex(++frameIndex);
-				view.SetPrevViewProj(view.ViewProj());
+				view.SetPrevViewProj(view.GetViewProj());
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = eye;
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;
@@ -361,10 +361,10 @@ namespace zen::test
 					view.SetViewTransforms(worldToView, viewToClip);
 					view.SetViewId(1);
 					view.SetFrameIndex(++frameIndex);
-					view.SetPrevViewProj(view.ViewProj());
+					view.SetPrevViewProj(view.GetViewProj());
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.cameraWorldPos = eye;
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
@@ -643,10 +643,10 @@ namespace zen::test
 				view.SetViewTransforms(worldToView, viewToClip);
 				view.SetViewId(1);
 				view.SetFrameIndex(++frameIndex);
-				view.SetPrevViewProj(view.ViewProj());
+				view.SetPrevViewProj(view.GetViewProj());
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = benchView.eye;
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;

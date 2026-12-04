@@ -85,9 +85,9 @@ namespace zen
 		const RGTextureHandle hitWorld{ graph.CreateTexture(u8"ReflectionsHitWorld", worldDesc) };
 
 		reflgen::gReflectionsCB base{};
-		base.invViewProj = view.ViewProj().InverseFast();
-		base.cameraPos = CameraPositionFromWorldToView(view.WorldToView());
-		base.frameIndex = static_cast<uint32_t>(view.FrameIndex() % 64);
+		base.invViewProj = view.GetViewProj().InverseFast();
+		base.cameraPos = CameraPositionFromWorldToView(view.GetWorldToView());
+		base.frameIndex = static_cast<uint32_t>(view.GetFrameIndex() % 64);
 		base.width = width;
 		base.height = height;
 		base.stochastic = 1u;

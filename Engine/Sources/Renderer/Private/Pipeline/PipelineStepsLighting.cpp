@@ -38,7 +38,7 @@
 namespace zen
 {
 	CVarInt GCVarReflectionsMode(u8"r.Reflections.Mode", 0,
-		u8"反射の層: 0=従来(r.SSR) 1=プローブだけ 2=SSR(新経路・未実装=従来へ) 3=RT だけ 4=ハイブリッド(未実装=従来へ)");
+		u8"反射の層: 0=従来(r.SSR) 1=プローブだけ 3=RT だけ(その他の値は 0 として扱う)");
 
 	namespace
 	{
@@ -91,7 +91,13 @@ namespace zen
 
 	ReflectionsMode RequestedReflectionsMode() noexcept
 	{
-		return static_cast<ReflectionsMode>(std::clamp(GCVarReflectionsMode.Get(), 0, 4));
+		// 定義した値だけを受ける(2 は欠番。その他の値は従来)。
+		switch (GCVarReflectionsMode.Get())
+		{
+		case 1: return ReflectionsMode::ProbesOnly;
+		case 3: return ReflectionsMode::RtOnly;
+		default: return ReflectionsMode::Legacy;
+		}
 	}
 
 	bool RequestedReflectionsModeTracesRays() noexcept
@@ -107,10 +113,6 @@ namespace zen
 		case ReflectionsMode::Legacy:
 		case ReflectionsMode::ProbesOnly:
 			return requested;
-		case ReflectionsMode::SsrOnly:
-		case ReflectionsMode::Hybrid:
-			WarnReflectionsFallbackOnce(requested, u8"このモードは未実装");
-			return ReflectionsMode::Legacy;
 		case ReflectionsMode::RtOnly:
 		{
 			if (rtPass == nullptr)
@@ -148,14 +150,14 @@ namespace zen
 		// SSR は前フレームの最終 HDR を色ソースにする(SsrPass 内の履歴)。ミス時はライティング側で
 		// ローカルプローブ→スカイへフォールバックするので、有効化しても絵が破綻しない層構造。
 		// r.Reflections.Mode が 0 以外なら AddRtReflections が反射の層を作る(同じフレームに両方は走らせない)。
-		// 実効モードが従来経路へ落ちたとき(未実装のモード・RT 非対応)は Legacy になっている。
+		// 実効モードが従来経路へ落ちたとき(RT 非対応)は Legacy になっている。
 		if (effectiveMode != ReflectionsMode::Legacy)
 		{
 			return {};
 		}
 		// 正射影ビューは Hi-Z 行進の線形化(near÷depth)・近平面クリップ・厚み判定が透視前提なので積まない。
 		if (frame.scene == nullptr || GCVarSsr.Get() == 0
-			|| !frame.view.Settings().IsShown(ShowFlags::Ssr) || IsOrthographicView(frame.view))
+			|| !frame.view.GetSettings().IsShown(ShowFlags::Ssr) || IsOrthographicView(frame.view))
 		{
 			return {};
 		}
@@ -185,7 +187,7 @@ namespace zen
 			return {}; // 0 = AddSsr / 1 = 反射の層なし / 落とした要求 = AddSsr
 		}
 		// 反射の層は SSR と同じショーフラグで消す。正射影ビューは視線の向きを画素ごとに作れない(SSR と同じく積まない)。
-		if (!frame.view.Settings().IsShown(ShowFlags::Ssr) || IsOrthographicView(frame.view))
+		if (!frame.view.GetSettings().IsShown(ShowFlags::Ssr) || IsOrthographicView(frame.view))
 		{
 			return {};
 		}
@@ -235,7 +237,7 @@ namespace zen
 			return;
 		}
 		// viewmode SssThickness の間、分離バッファには厚みが入っている(放射照度ではない)= ぼかして足さない。
-		if (DebugLightingModeFromViewMode(frame.view.Settings().viewMode) == DebugLightingMode::SssThickness)
+		if (DebugLightingModeFromViewMode(frame.view.GetSettings().viewMode) == DebugLightingMode::SssThickness)
 		{
 			return;
 		}
@@ -267,7 +269,7 @@ namespace zen
 		// 空はミスシェーディング(スカイキューブ)・AA/GI は蓄積が担うため、後続のスカイ/雲/デバッグ球/TAA は
 		// スキップする。ラスタのライティングは消費者を失い graph の参照カウントで淘汰される(深度は
 		// グリッド/ピッキングが読むので生きる)。露出/トーンマップは共通経路 = ラスタと直接比較できる。
-		const bool pathTracerActive{ WouldPathTrace(frame.view.Settings(), pass)
+		const bool pathTracerActive{ WouldPathTrace(frame.view.GetSettings(), pass)
 			&& scene != nullptr && scene->GetRayTracingScene().IsReady() };
 		if (pathTracerActive)
 		{
@@ -310,7 +312,7 @@ namespace zen
 		RiverFeature& river{ frame.scene->GetRiverFeature() };
 		if (!river.IsEmpty() && river.IsEnabled() && effects.HasWaterDisplacement())
 		{
-			const Vector3f camera{ frame.view.CameraPosition() };
+			const Vector3f camera{ frame.view.GetCameraPosition() };
 			const WaterDisplacementWindow window{ WaterDisplacementWindow::Around(camera.GetX(), camera.GetZ()) };
 			const rhi::TextureHandle texture{ river.AcquireDisplacementTarget() };
 			if (texture.IsValid())
@@ -334,7 +336,7 @@ namespace zen
 		const float manualExposure{ exposureSettings.mode == ExposureMode::Manual ? exposureSettings.ManualExposure() : 1.0f };
 		const uint32_t exposureStateSrv{ frame.state.autoExposure.exposure.IsValid()
 			? device.GetSrvIndex(frame.state.autoExposure.exposure) : rhi::InvalidBindlessIndex };
-		effects.SetViewExposure(frame.view.ViewId(), exposureStateSrv, manualExposure);
+		effects.SetViewExposure(frame.view.GetViewId(), exposureStateSrv, manualExposure);
 	}
 
 	RGTextureHandle AddTranslucency(RenderFrame& frame, TranslucentPass& pass)

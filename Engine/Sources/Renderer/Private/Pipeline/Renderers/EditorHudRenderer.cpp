@@ -80,11 +80,11 @@ namespace zen
 
 		// ---- メッシュ統計オーバーレイ: 表示中メッシュの TRI/VTX/UV を S2H で左上へ印字する。 ----
 		// ON/OFF と値の真実は view 設定(showMeshStats + meshStats*)のみ(CVar は持たない)。
-		if (view.Settings().showMeshStats)
+		if (view.GetSettings().showMeshStats)
 		{
 			ldrColor = _meshStatsPass->AddPass(graph, ldrColor,
-				view.Settings().meshStatsTriangleCount, view.Settings().meshStatsVertexCount,
-				view.Settings().meshStatsUvChannelCount);
+				view.GetSettings().meshStatsTriangleCount, view.GetSettings().meshStatsVertexCount,
+				view.GetSettings().meshStatsUvChannelCount);
 		}
 
 		// ---- トランスフォームギズモ: Update(ホバー/ドラッグ解決)+ ハンドル描画を LDR の最前面へ。 ----
@@ -96,7 +96,7 @@ namespace zen
 
 		// ---- ワールド座標軸ナビ: カメラ回転に追従する ±XYZ の軸表示を右上の最前面へ。 ----
 		// ON/OFF の真実は view 設定(showViewAxes)のみ(CVar は持たない)。
-		if (view.Settings().showViewAxes)
+		if (view.GetSettings().showViewAxes)
 		{
 			ldrColor = _viewAxesPass->AddPass(graph, ldrColor, view);
 		}

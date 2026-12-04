@@ -10,8 +10,8 @@ Subsurface Profile 群のような汎用性は持たない。
 
 | 項目 | 採用 | 理由 |
 | --- | --- | --- |
-| 拡散プロファイル | Burley 正規化拡散(Christensen-Burley 2015)。色別拡散距離 d = CVar | 物理ベースで肌の赤い滲みが出る。UE/最近のコンソール実装と同系 |
-| プロファイル数 | **肌 1 種固定**(`r.SSS.*`) | アセット依存の適応サンプルや境界判定を持たない = 一定コスト |
+| 拡散プロファイル | Burley 正規化拡散(Christensen-Burley 2015)。色別拡散距離 d = プロファイル資産(未割り当ては既定のプロファイル) | 物理ベースで肌の赤い滲みが出る。UE/最近のコンソール実装と同系 |
+| プロファイル数 | 既定のプロファイル 1 種 + プロファイル資産(§8.1) | アセット依存の適応サンプルや境界判定を持たない = 一定コスト |
 | カーネル形状 | 1 パス円盤・固定サンプル数(既定 24)・Burley 逆 CDF 重要度サンプリング + 黄金角 + IGN 回転 | 中間バッファ無し・肌画素以外は分岐でスキップ。ノイズは TAA で収束(TAA 無しは位相固定 = ちらつかない静的ディザ) |
 | 分離方式 | ライティング PS が肌画素の**拡散放射照度(アルベド乗算前)**を UAV へ書き分け、鏡面は通常経路 | アルベド(そばかす等のテクスチャ細部)がぼけない。鏡面再合成のための別バッファが不要 |
 | 判定 | G-Buffer0(RGBA8)の **alpha**: 1.0 = 既定、≤ 0.75 = サブサーフェス+厚み 7bit | 既存の全書き手が 1.0 を書いている = G-Buffer 追加ゼロ・既存 cooked と互換 |
@@ -43,7 +43,7 @@ SubsurfaceScatteringPass (CS, r.SSS)
 - 透過: T(s) = ¼(e^{−s} + 3e^{−s/3})、s = 厚み / d_c。幾何項 = ½(背面の照度 max(0.3 + dot(−N,L), 0) + 前方散乱 pow(saturate(dot(V, −normalize(L+0.3N))), 4))。
   出てくる光は拡散なので **1/π で正規化**する(表の拡散 `Diffuse()` と同じ)。背面の照度の 0.3 は明暗境界の約 17° 手前から
   透過を始める量(Jimenez et al. 2010 の式 (10)。§8.12)。全角度に効く単純ラップ(dot·0.5+0.5)は使わない。
-  厚み = 幾何厚み × `r.SSS.ShadowThickness` + ピン × `r.SSS.ThicknessCm`。幾何厚みはシャドウマップの
+  厚み = 幾何厚み × プロファイルの Shadow Thickness + ピン × プロファイルの Thickness Scale。幾何厚みはシャドウマップの
   「受光点の光源側深度 − 格納深度」をワールド距離へ戻したもの。格納深度は**受光点を法線の内側へ縮めた位置**で
   **補間せずに**読む(縮める量 = 影の法線オフセット + 複数タップの届く範囲。スポットの換算と詳細は §8.12。受光側の深度は縮める前の点)。
   ワールド距離への戻し方(CSM: ortho の clip.z 勾配 1/|g|、スポット:
@@ -55,8 +55,6 @@ SubsurfaceScatteringPass (CS, r.SSS)
 | CVar | 既定 | 意味 |
 | --- | --- | --- |
 | `r.SSS` | 1 | 有効/無効(RenderPipeline 側ゲート) |
-| `r.SSS.RadiusCm` | 0.3 | 赤の拡散距離 d(cm)。2026-10-07 に 1.2 から変更(§8.12) |
-| `r.SSS.GreenRatio` / `.BlueRatio` | 0.35 / 0.2 | 緑/青の d(赤比) |
 | `r.SSS.Quality` | 2 | 品質段(0 = 分離型 11 タップ / 1 = 分離型 17 タップ / 2 = 円盤 上限 24 / 3 = 円盤 上限 48。§8.8) |
 | `r.SSS.Method` | -1 | 方式(-1 = 段に従う。時間方向の蓄積が無いビューは分離型 / 0 = 円盤 / 1 = 分離型) |
 | `r.SSS.Samples` | 0 | 円盤サンプル数の上限の上書き(0 = 段の値) |
@@ -66,16 +64,26 @@ SubsurfaceScatteringPass (CS, r.SSS)
 | `r.PathTracer.SssSteps` | 128 | パストレーサ: 肌のランダムウォークの散乱回数の上限(0 = 肌も拡散面) |
 | `r.SSS.MaxRadiusU` | 0.97 | 逆 CDF の u 上限(裾切り) |
 | `r.SSS.DepthReject` | 3.0 | 深度棄却距離(d0 倍) |
-| `r.SSS.Transmission` | 1.0 | 背面光の強度(0 = 無効) |
-| `r.SSS.ThicknessCm` | 2.0 | 追加厚み 1.0 の実距離 |
-| `r.SSS.ShadowThickness` | 1.0 | シャドウ深度差 → 厚みの倍率(0 = 幾何厚み不使用) |
-| `r.SSS.Roughness0` / `.Roughness1` | 0.75 / 1.3 | 二層鏡面の粗さ倍率 |
-| `r.SSS.LobeMix` | 0.85 | ローブ 1 の重み(0 = 単層) |
+
+CVar は有効/無効・品質・方式だけを持つ。**見た目の値は CVar に置かない**(2026-12-02 に `r.SSS.RadiusCm` / `GreenRatio` / `BlueRatio` /
+`Transmission` / `ThicknessCm` / `ShadowThickness` / `Roughness0` / `Roughness1` / `LobeMix` の 9 個を削除)。値はプロファイル資産
+(`Zen.SubsurfaceProfile`。§8.1)が持ち、資産を割り当てていない材質は既定のプロファイルで描く:
+
+| 既定のプロファイルの値 | 既定 |
+| --- | --- |
+| 拡散距離 d(r / g / b) | 0.3 / 0.105 / 0.06 cm(2026-10-07 に赤を 1.2 から変更。§8.12) |
+| 背面光の強度 | 1.0 |
+| 追加厚み 1.0 の実距離 | 2.0 cm |
+| シャドウ深度差 → 厚みの倍率 | 1.0 |
+| 二層鏡面の粗さ倍率 0 / 1・ローブ 1 の重み | 0.75 / 1.3 / 0.85 |
+
+既定値の実体は `SubsurfaceProfile` / `SubsurfaceProfileGpu`(描画側)と `SubsurfaceProfileData`(資産側)の既定メンバーで、同じ値にしてある。
+見た目を変えたい時は、プロファイル資産を作って材質に割り当てる。
 
 ## 5. オーサリング
 
 - Material Output ノードの **Shading Model** = `Subsurface`(Opaque/Masked のみ有効。半透明/水では無視)。
-- **Subsurface Thickness** ピン = **追加**厚み(0 = 幾何厚みのみ・既定、1 = `r.SSS.ThicknessCm` ぶん厚く扱う)。
+- **Subsurface Thickness** ピン = **追加**厚み(0 = 幾何厚みのみ・既定、1 = プロファイルの Thickness Scale(既定 2 cm)ぶん厚く扱う)。
   シャドウマップ解像度で拾えない薄部(耳・鼻翼)を締めたい/緩めたいときにマップで補正する。Default の生成ソースは
   従来とバイト同一(SourceHash/PSO 不変)。既存の肌マテリアルは Shading Model を変えて再 cook するだけ。
 - wire(MaterialProduct)に列挙値は載せない。C++ ランタイムは画素の alpha でしか区別しない。
@@ -397,7 +405,7 @@ Strand hair(`StrandHair.md`)と合わせてキャラクター描画の品質を�
       (true = 円盤 + 位相を進める / false = 分離型)。
     - 現状(2026-10-04 に先行して実装): provider の結果には既に `active`(このフレームはジッタを注入しテンポラル蓄積が動く)があり、
       XeSS の provider は初期化失敗後・`r.XeSS 0` では `active = false` を返す(`XessUpscalerNode::ResolveTemporalSetup`)。
-      結線層(`ViewportRenderer`)がそれを `RenderView::TemporalAccumulationActive()` へ載せ、乱数の位相は
+      結線層(`ViewportRenderer`)がそれを `RenderView::IsTemporalAccumulationActive()` へ載せ、乱数の位相は
       `TemporalNoiseIndex(view)`(`PipelineCommon`。Taa は常に回す / External は蓄積が走るフレームだけ / それ以外は固定)で決める。
       肌 SSS と SSAO の両方がこれを使う(以前は Taa のときだけ回していたので、XeSS 構成では位相が 0 に固定されていた)。
       v2 の「方式の選択」は、同じ `TemporalAccumulationActive()` と AA モードから決める(標準 TAA の自前ハーネスはフラグ無しでも

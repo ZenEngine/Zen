@@ -205,6 +205,19 @@ namespace zen
 	};
 
 	/**
+	* Bloom の合成の入力(PostProcessRenderer が作り、AddTonemap が読む)。合成はトーンマップのパスがシーンを読むときに行う
+	* = FrameSceneColor::color は Bloom を含まない(露出の測光・アップスケーラ・バッファ可視化は Bloom 無しの HDR を読む)。
+	* texture = ピラミッドの最上段(内部解像度の半分)を mip 0 に持つチェーン。無効 = Bloom なし(追加の読みもしない)。
+	*/
+	struct FrameBloom final
+	{
+		RGTextureHandle texture{};
+		float strength{ 0.0f }; // lerp(scene, bloom, strength)
+
+		[[nodiscard]] bool IsValid() const noexcept { return texture.IsValid(); }
+	};
+
+	/**
 	* scene 単位の準備(PrepareScene)の**文脈**。view を持たない = view 依存の処理をここに書けない(型で防ぐ)。
 	* frameIndex は device のフレーム番号(エンジン全体で 1 つ)。feature の「同一 frameIndex の再呼び出しは no-op」契約に渡す。
 	*/
@@ -241,12 +254,12 @@ namespace zen
 		RenderView& view;
 		ViewState& state;           // view(ViewportId)対応のテンポラル状態(RenderSystem 所有)
 		MeshletScene* const meshletScene; // シーン寿命(RenderScene 所有)。null = scene 無し
-		const uint32_t width;             // 内部(レンダー)解像度 = view.Width()。シーンを描く全パスはこれで確保する
+		const uint32_t width;             // 内部(レンダー)解像度 = view.GetWidth()。シーンを描く全パスはこれで確保する
 		const uint32_t height;
-		const uint32_t outputWidth;       // 出力解像度 = view.OutputWidth()。出力段(LDR/オーバーレイ)はこれで確保する
+		const uint32_t outputWidth;       // 出力解像度 = view.GetOutputWidth()。出力段(LDR/オーバーレイ)はこれで確保する
 		const uint32_t outputHeight;
 		const RenderBranch branch;        // view の表示モードから選んだ実行分岐
-		const uint64_t frameIndex;        // device のフレーム番号(scene 共有 feature の「1 フレーム 1 回」契約に渡す。view.FrameIndex() は viewport ローカル)
+		const uint64_t frameIndex;        // device のフレーム番号(scene 共有 feature の「1 フレーム 1 回」契約に渡す。view.GetFrameIndex() は viewport ローカル)
 		RGTextureHandle viewportColor{};  // HDR シーンカラーの出力先(ライティングが書く。Render が生成)
 
 		/** 多くの段が読む共通の値(型で引く。作る段は RenderPipeline::Render の並びを参照)。 */

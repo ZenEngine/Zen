@@ -24,6 +24,7 @@
 #include <ZnCore/Console/Console.h>
 #include <algorithm>
 #include <bit>
+#include <atomic>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -52,9 +53,16 @@ namespace zen
 
 	MeshFeature::~MeshFeature() = default;
 
+	uint64_t MeshFeature::NextInstanceSetVersion() noexcept
+	{
+		static std::atomic<uint64_t> next{ 1 };
+		return next.fetch_add(1, std::memory_order_relaxed);
+	}
+
 	MeshHandle MeshFeature::AcquireMesh(
 		const StaticMeshRenderResource& mesh, std::vector<MeshMaterialBinding> slotMaterials, const Matrix44f& transform)
 	{
+		_instanceSetVersion = NextInstanceSetVersion();
 		// prev は現在値で初期化(初フレームに velocity を出さない)。
 		const MeshHandle handle{ _instances.emplace(
 			MeshInstance{ &mesh, std::move(slotMaterials), transform, transform, true }) };
@@ -202,6 +210,7 @@ namespace zen
 			++_rayTracingSerial; // TLAS から消える(頂点差し替えのインスタンスは元から載らない)
 		}
 		_instances.erase(handle);
+		_instanceSetVersion = NextInstanceSetVersion();
 	}
 
 	void MeshFeature::SetInstanceRandomSeed(const MeshHandle handle, const uint32_t seed)
@@ -443,7 +452,7 @@ namespace zen
 		const bool wantShadowReceiver{ view.NeedsDrawList(DrawListTags::ShadowReceiver) };
 
 		// per-view 定数(viewProj)は view 準備側(RenderViewport)が upload 済み。ここは収集のみ(GPU upload なし)。
-		const rhi::GpuVirtualAddress viewConstants{ view.ViewConstants() };
+		const rhi::GpuVirtualAddress viewConstants{ view.GetViewConstants() };
 		// 共有マテリアルバッファの SRV は record 時に毎フレーム pull(再生成で index が変わっても常に最新)。
 		// DrawPacket に焼き込む index は graph に Read を宣言しない(多数のノードが実行する)。upload copy との
 		// 順序は MaterialSystem::Flush が積む MaterialUploadPublish パス(同一キュー・後続全パスより前)が確定させる。
@@ -466,7 +475,7 @@ namespace zen
 			uint32_t slotIndex;
 		};
 		std::vector<CollectEntry> entries{};
-		const bool subsetOnly{ view.MeshletGBufferSkip() && view.MeshletShadowSkip() && !wantWireframe };
+		const bool subsetOnly{ view.IsMeshletGBufferSkipped() && view.IsMeshletShadowSkipped() && !wantWireframe };
 		{
 			ZEN_RENDER_PHASE_ZONE(RenderPhaseZone::CollectDrawSerial, "MeshFeature::CollectDrawPackets.Pointers");
 			if (subsetOnly)
@@ -547,12 +556,12 @@ namespace zen
 				// (カーテン等の簡約が効く面で全滅)。代わりに抽出 CS が VisBuffer payload → instance →
 				// pickingId を直引きする(PickingPass の meshlet フォールバック)。
 				const bool meshletCapable{ MeshletPathSupported(instance) };
-				const bool gbufferByMeshletPath{ view.MeshletGBufferSkip() && meshletCapable };
+				const bool gbufferByMeshletPath{ view.IsMeshletGBufferSkipped() && meshletCapable };
 				// メッシュレットシャドウ有効の view では、対応インスタンスの影は GPU 駆動側
 				// (ライト空間カリング + MS 深度ラスタ)が描く = ShadowDepth 提出をスキップ。
 				// Masked はサブメッシュ単位: 影 PSO があれば GPU のバケット毎 dispatch、無ければそのサブメッシュだけ従来経路
 				// (MeshletShadowSubMeshByLegacy。Docs/Design/MeshletShadowMasked.md §3.1)。
-				const bool shadowByMeshletPath{ view.MeshletShadowSkip() && MeshletShadowPathSupported(instance) };
+				const bool shadowByMeshletPath{ view.IsMeshletShadowSkipped() && MeshletShadowPathSupported(instance) };
 
 				// ---- GBuffer / ShadowDepth / Translucent: マテリアル結線がサブメッシュ単位なので同一ループで提出。
 				//      ShadowDepth は PSO 無効/b1=0 の「洗い済み」packet(パス先頭で set-once)。
@@ -574,7 +583,7 @@ namespace zen
 					push.gVertexBufferIndex = vertexBufferSrv;
 					push.gVertexOffsetBytes = 0;
 					push.gMaterialBufferIndex = materialBufferSrv; // 共有パラメータバッファ(offset で Load)
-					push.gTimeSeconds = view.TimeSeconds();        // SurfaceContext.time(GBuffer/シャドウ共用 packet)
+					push.gTimeSeconds = view.GetTimeSeconds();        // SurfaceContext.time(GBuffer/シャドウ共用 packet)
 					push.gSpecularAaStrength = SpecularAaStrength(); // 幾何スペキュラ AA(PS のみ消費)
 					// Object Bounds(未変形メッシュの AABB。VisBuffer のメッシュ記録と同じ値)と Per-Instance Random の種。
 					{
@@ -597,7 +606,7 @@ namespace zen
 						const Vector3f centerLocal{ (mesh.BoundsMin() + mesh.BoundsMax()) * 0.5f };
 						const Vector4f centerWorld{ instance.transform
 							* Vector4f{ centerLocal.GetX(), centerLocal.GetY(), centerLocal.GetZ(), 1.0f } };
-						const Vector4f centerView{ view.WorldToView() * centerWorld };
+						const Vector4f centerView{ view.GetWorldToView() * centerWorld };
 						translucentViewDepth = -centerView.GetZ(); // RH: 前方 = -Z
 					}
 
@@ -681,7 +690,7 @@ namespace zen
 									indexBufferVA, mesh.IndexSizeInBytes(), mesh.GetIndexFormat(),
 									subMesh.indexCount,
 									MakeTranslucentSortKey(translucentViewDepth, stableId)) };
-								packet.state.viewConstants = afterDof ? view.ViewConstantsUnjittered() : viewConstants;
+								packet.state.viewConstants = afterDof ? view.GetViewConstantsUnjittered() : viewConstants;
 								packet.arguments.firstIndex = subMesh.firstIndex;
 								packet.arguments.vertexOffset = subMesh.baseVertex;
 								packet.SetPushConstants(push);
@@ -866,7 +875,7 @@ namespace zen
 			{
 				continue;
 			}
-			view.ReserveDrawPackets(tag, view.GetDrawPacketCount(tag) + total);
+			view.ReserveDrawPackets(tag, view.NumDrawPackets(tag) + total);
 			for (CollectChunk& chunk : chunks)
 			{
 				for (DrawPacket& packet : chunk.lists[tagIndex])

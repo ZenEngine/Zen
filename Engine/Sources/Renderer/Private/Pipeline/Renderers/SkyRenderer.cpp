@@ -45,9 +45,9 @@ namespace zen
 	{
 		CloudShadowMapOutput& cloudShadow{ ctx.blackboard.Create<CloudShadowMapOutput>() }; // 積まないフレームは valid=false
 		const RenderScene* const scene{ ctx.scene };
-		if (GCVarVolumetricClouds.Get() != 1 || !ctx.view.Settings().IsShown(ShowFlags::VolumetricClouds)
+		if (GCVarVolumetricClouds.Get() != 1 || !ctx.view.GetSettings().IsShown(ShowFlags::VolumetricClouds)
 			|| !SceneWantsVolumetricClouds(scene)
-			|| !ctx.settings.environmentBackground || !ctx.view.Settings().showEnvironmentBackground)
+			|| !ctx.settings.environmentBackground || !ctx.view.GetSettings().showEnvironmentBackground)
 		{
 			return;
 		}
@@ -87,7 +87,7 @@ namespace zen
 
 		// ---- スタジオ背景モード(environmentBackground=false。サムネイル/プレビュー): 環境は IBL に
 		//      だけ使い、背景は無地のチェッカーボード。大気散乱・雲も背景装飾なので積まない。 ----
-		if (!pathTracerActive && (!_environmentBackground || !view.Settings().showEnvironmentBackground))
+		if (!pathTracerActive && (!_environmentBackground || !view.GetSettings().showEnvironmentBackground))
 		{
 			if (scene != nullptr && scene->GetSkyLightFeature().HasCubeSource())
 			{
@@ -106,7 +106,7 @@ namespace zen
 			environmentSkyLight.UpdateEnvironmentCapture(graph); // ソース変更後の初回だけキャプチャが積まれる
 			sceneColor = _environmentBackgroundPass->AddPass(graph, sceneColor, sceneDepth,
 				environmentSkyLight.CubeSourceSrv(), view, environmentSkyLight.CubeSourceYaw(),
-				environmentSkyLight.CubeSourceRadianceScale(), view.Settings().environmentBackgroundBlur);
+				environmentSkyLight.CubeSourceRadianceScale(), view.GetSettings().environmentBackgroundBlur);
 			}
 		// ---- スカイ大気散乱: LUT 生成(CS ×4)→ HDR シーンカラーへフルスクリーン合成。未設定ならスキップ。
 		//      入出力は FrameSceneColor::color / sceneDepth。 ----
@@ -123,7 +123,7 @@ namespace zen
 		// 単位系(km/惑星半径)と太陽はスカイと共有する(スカイ非アクティブ時は既定パラメータ)。
 		const int32_t volumetricCloudsMode{ GCVarVolumetricClouds.Get() };
 		if (!pathTracerActive && volumetricCloudsMode != 0
-			&& ctx.view.Settings().IsShown(ShowFlags::VolumetricClouds) && SceneWantsVolumetricClouds(scene))
+			&& ctx.view.GetSettings().IsShown(ShowFlags::VolumetricClouds) && SceneWantsVolumetricClouds(scene))
 		{
 			const SkyAtmosphereParams defaultSkyParams{};
 			const SkyAtmosphereParams& skyParams{ scene != nullptr
@@ -161,6 +161,7 @@ namespace zen
 			_volumetricCloudsPass->ApplySceneParams(feature.Parameters(), feature.Revision());
 			const CloudInfluenceNdf& influence{ feature.InfluenceNdf() };
 			_volumetricCloudsPass->SetInfluenceNdf(influence.srvA, influence.srvB, influence.strength);
+			_volumetricCloudsPass->SetBaseNoiseOverride(feature.BaseNoiseOverride());
 		}
 	}
 

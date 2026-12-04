@@ -104,7 +104,7 @@ namespace zen
 			&& lightInputs.skyLight != nullptr && lightInputs.skyLight->IsEnvBrdfLutReadyForSampling(ctx.frameIndex) };
 		const uint32_t envBrdfLutSrv{ reflectionLayerNeedsLut ? lightInputs.skyLight->EnvBrdfLutSrv() : lightInputs.envBrdfLutSrv };
 		const rhi::PipelineHandle lightingPipeline{ _lightingPipeline };
-		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
+		const rhi::GpuVirtualAddress viewConstantsVa{ view.GetViewConstants() };
 
 		// ---- 肌 SSS(r.SSS): ライティング PS が拡散放射照度を分離して書く UAV。正射影ビューは SSS パス側の
 		//      半径→画素変換(透視前提)が成り立たないので分離しない(肌も通常ライティング)。 ----
@@ -114,7 +114,7 @@ namespace zen
 		const bool sssEnabled{ subsurfacePass != nullptr && GCVarSss.Get() != 0 && !IsOrthographicView(view) && sceneHasSubsurface };
 		const RGTextureHandle sssDiffuse{ sssEnabled
 			? SubsurfaceScatteringPass::CreateDiffuseTexture(graph, ctx.width, ctx.height) : RGTextureHandle{} };
-		const SubsurfaceProfile sssProfile{ SubsurfaceScatteringPass::CurrentProfile() };
+		const SubsurfaceProfile sssProfile{ SubsurfaceScatteringPass::DefaultProfile() };
 		// 厚みのタップ数は品質段だけで決まる(方式の選択には依らない)。環境光の透過の強さは CVar。
 		const uint32_t sssThicknessTaps{ SubsurfaceScatteringPass::CurrentBlurSettings(true).thicknessTaps };
 		const float sssAmbientTransmission{ SubsurfaceScatteringPass::CurrentAmbientTransmission() };
@@ -166,7 +166,7 @@ namespace zen
 		// ライティング内訳ビュー(ViewMode 30-33)。**per-view** の設定が真実なので、4 分割の各ペインが
 		// 別々の内訳を出せる(グローバル CVar にしない)。Off なら定数 0 = 従来どおりのライティング。
 		const uint32_t debugLightingMode{ static_cast<uint32_t>(
-			DebugLightingModeFromViewMode(view.Settings().viewMode)) };
+			DebugLightingModeFromViewMode(view.GetSettings().viewMode)) };
 		const bool injectNaN{ GCVarDebugInjectNaN.Get() != 0 }; // 検査の自己検証(画面中央 1 画素の NaN)
 		const LightingPassData& lighting{ graph.AddRasterPass<LightingPassData>(
 			u8"Passes.DeferredLighting",

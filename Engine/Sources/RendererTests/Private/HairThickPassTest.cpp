@@ -196,7 +196,7 @@ namespace zen::test
 					RenderView view{};
 					view.SetDimensions(kSize, kSize);
 					view.SetViewTransforms(Matrix44f::Identity, Matrix44f::PerspectiveInfiniteReverseRh(kFovY, 1.0f, kNear));
-					view.SetPrevViewProj(view.ViewProj());
+					view.SetPrevViewProj(view.GetViewProj());
 
 					rhi::TextureDesc colorDesc{};
 					colorDesc.width = kSize;

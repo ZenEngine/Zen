@@ -51,29 +51,29 @@ namespace zen::test
 		{
 			const SplineCurve curve{ Build({ MakePoint({ 0.0f, 0.0f, 0.0f }), MakePoint({ 4.0f, 0.0f, 0.0f }) }) };
 			ASSERT_EQ(curve.NumSegments(), 1u);
-			EXPECT_FLOAT_EQ(curve.MaxInputKey(), 1.0f);
-			ExpectNear(curve.Position(0.5f), Vector3f{ 2.0f, 0.0f, 0.0f });
-			ExpectNear(curve.Tangent(0.25f), Vector3f{ 4.0f, 0.0f, 0.0f });
-			EXPECT_NEAR(curve.Length(), 4.0f, kEps);
-			EXPECT_NEAR(curve.KeyAtDistance(1.0f), 0.25f, kEps);
-			EXPECT_NEAR(curve.DistanceAtKey(0.75f), 3.0f, kEps);
+			EXPECT_FLOAT_EQ(curve.GetMaxInputKey(), 1.0f);
+			ExpectNear(curve.GetPositionAtKey(0.5f), Vector3f{ 2.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetTangentAtKey(0.25f), Vector3f{ 4.0f, 0.0f, 0.0f });
+			EXPECT_NEAR(curve.GetLength(), 4.0f, kEps);
+			EXPECT_NEAR(curve.GetKeyAtDistance(1.0f), 0.25f, kEps);
+			EXPECT_NEAR(curve.GetDistanceAtKey(0.75f), 3.0f, kEps);
 			// 範囲外のキーはクランプ。
-			ExpectNear(curve.Position(-1.0f), Vector3f{ 0.0f, 0.0f, 0.0f });
-			ExpectNear(curve.Position(5.0f), Vector3f{ 4.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetPositionAtKey(-1.0f), Vector3f{ 0.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetPositionAtKey(5.0f), Vector3f{ 4.0f, 0.0f, 0.0f });
 		}
 
 		TEST(SplineCurveTest, EmptyAndSinglePointCurvesAreDegenerateButSafe)
 		{
 			const SplineCurve empty{ Build({}) };
 			EXPECT_EQ(empty.NumSegments(), 0u);
-			EXPECT_FLOAT_EQ(empty.Length(), 0.0f);
-			ExpectNear(empty.Position(0.5f), Vector3f{ 0.0f, 0.0f, 0.0f });
-			EXPECT_FLOAT_EQ(empty.KeyAtDistance(1.0f), 0.0f);
+			EXPECT_FLOAT_EQ(empty.GetLength(), 0.0f);
+			ExpectNear(empty.GetPositionAtKey(0.5f), Vector3f{ 0.0f, 0.0f, 0.0f });
+			EXPECT_FLOAT_EQ(empty.GetKeyAtDistance(1.0f), 0.0f);
 
 			const SplineCurve single{ Build({ MakePoint({ 1.0f, 2.0f, 3.0f }) }) };
 			EXPECT_EQ(single.NumSegments(), 0u);
-			ExpectNear(single.Position(0.7f), Vector3f{ 1.0f, 2.0f, 3.0f });
-			ExpectNear(single.Tangent(0.7f), Vector3f{ 0.0f, 0.0f, 0.0f });
+			ExpectNear(single.GetPositionAtKey(0.7f), Vector3f{ 1.0f, 2.0f, 3.0f });
+			ExpectNear(single.GetTangentAtKey(0.7f), Vector3f{ 0.0f, 0.0f, 0.0f });
 			EXPECT_FLOAT_EQ(single.FindNearestKey(Vector3f{ 9.0f, 9.0f, 9.0f }), 0.0f);
 		}
 
@@ -87,15 +87,15 @@ namespace zen::test
 				MakePoint({ 0.0f, 0.0f, 1.0f }, SplinePointType::Linear) };
 			const SplineCurve open{ Build(square) };
 			EXPECT_EQ(open.NumSegments(), 3u);
-			EXPECT_NEAR(open.Length(), 3.0f, kEps);
-			EXPECT_NEAR(open.DistanceAtPoint(2), 2.0f, kEps);
+			EXPECT_NEAR(open.GetLength(), 3.0f, kEps);
+			EXPECT_NEAR(open.GetDistanceAtPoint(2), 2.0f, kEps);
 
 			const SplineCurve closed{ Build(square, true) };
 			EXPECT_EQ(closed.NumSegments(), 4u);
-			EXPECT_FLOAT_EQ(closed.MaxInputKey(), 4.0f);
-			EXPECT_NEAR(closed.Length(), 4.0f, kEps);
-			ExpectNear(closed.Position(3.5f), Vector3f{ 0.0f, 0.0f, 0.5f });
-			ExpectNear(closed.Position(4.0f), Vector3f{ 0.0f, 0.0f, 0.0f }); // 終端 = 始点へ戻る
+			EXPECT_FLOAT_EQ(closed.GetMaxInputKey(), 4.0f);
+			EXPECT_NEAR(closed.GetLength(), 4.0f, kEps);
+			ExpectNear(closed.GetPositionAtKey(3.5f), Vector3f{ 0.0f, 0.0f, 0.5f });
+			ExpectNear(closed.GetPositionAtKey(4.0f), Vector3f{ 0.0f, 0.0f, 0.0f }); // 終端 = 始点へ戻る
 		}
 
 		TEST(SplineCurveTest, ConstantSegmentHoldsThenJumps)
@@ -104,11 +104,11 @@ namespace zen::test
 				MakePoint({ 0.0f, 0.0f, 0.0f }, SplinePointType::Constant),
 				MakePoint({ 2.0f, 0.0f, 0.0f }, SplinePointType::Linear),
 				MakePoint({ 3.0f, 0.0f, 0.0f }) }) };
-			ExpectNear(curve.Position(0.5f), Vector3f{ 0.0f, 0.0f, 0.0f });
-			ExpectNear(curve.Position(1.0f), Vector3f{ 2.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetPositionAtKey(0.5f), Vector3f{ 0.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetPositionAtKey(1.0f), Vector3f{ 2.0f, 0.0f, 0.0f });
 			// Constant 区間は長さ 0 = 距離は次の区間から数える。
-			EXPECT_NEAR(curve.Length(), 1.0f, kEps);
-			EXPECT_NEAR(curve.KeyAtDistance(0.5f), 1.5f, kEps);
+			EXPECT_NEAR(curve.GetLength(), 1.0f, kEps);
+			EXPECT_NEAR(curve.GetKeyAtDistance(0.5f), 1.5f, kEps);
 		}
 
 		TEST(SplineCurveTest, HermiteQuarterCircleLengthMatchesArc)
@@ -119,9 +119,9 @@ namespace zen::test
 				MakePoint({ 1.0f, 0.0f, 0.0f }, SplinePointType::CurveBreak, {}, { 0.0f, kHandle, 0.0f }),
 				MakePoint({ 0.0f, 1.0f, 0.0f }, SplinePointType::CurveBreak, { -kHandle, 0.0f, 0.0f }, {}) }) };
 			constexpr float kQuarterArc{ 1.5707963f };
-			EXPECT_NEAR(curve.Length(), kQuarterArc, 1.0e-3f);
+			EXPECT_NEAR(curve.GetLength(), kQuarterArc, 1.0e-3f);
 			// 中点はほぼ円周上(近似誤差は 3e-4 程度)。
-			const Vector3f mid{ curve.Position(curve.KeyAtDistance(curve.Length() * 0.5f)) };
+			const Vector3f mid{ curve.GetPositionAtKey(curve.GetKeyAtDistance(curve.GetLength() * 0.5f)) };
 			EXPECT_NEAR(mid.Length(), 1.0f, 1.0e-3f);
 			EXPECT_NEAR(mid.GetX(), mid.GetY(), 1.0e-3f); // 45 度
 		}
@@ -133,15 +133,15 @@ namespace zen::test
 				MakePoint({ 3.0f, 1.0f, 2.0f }),
 				MakePoint({ 5.0f, -1.0f, 6.0f }),
 				MakePoint({ 9.0f, 0.0f, 7.0f }) }) };
-			ASSERT_GT(curve.Length(), 0.0f);
+			ASSERT_GT(curve.GetLength(), 0.0f);
 			for (int32_t i{ 0 }; i <= 20; ++i)
 			{
-				const float distance{ curve.Length() * static_cast<float>(i) / 20.0f };
-				const float key{ curve.KeyAtDistance(distance) };
-				EXPECT_NEAR(curve.DistanceAtKey(key), distance, 2.0e-3f) << "i=" << i;
+				const float distance{ curve.GetLength() * static_cast<float>(i) / 20.0f };
+				const float key{ curve.GetKeyAtDistance(distance) };
+				EXPECT_NEAR(curve.GetDistanceAtKey(key), distance, 2.0e-3f) << "i=" << i;
 			}
 			// 点の位置での距離は累積表の値と一致する。
-			EXPECT_NEAR(curve.DistanceAtKey(2.0f), curve.DistanceAtPoint(2), 1.0e-4f);
+			EXPECT_NEAR(curve.GetDistanceAtKey(2.0f), curve.GetDistanceAtPoint(2), 1.0e-4f);
 		}
 
 		TEST(SplineCurveTest, AutoTangentsAreCatmullRom)
@@ -150,12 +150,12 @@ namespace zen::test
 				MakePoint({ 0.0f, 0.0f, 0.0f }),
 				MakePoint({ 2.0f, 2.0f, 0.0f }),
 				MakePoint({ 4.0f, 0.0f, 0.0f }) }) };
-			ExpectNear(curve.LeaveTangent(1), Vector3f{ 2.0f, 0.0f, 0.0f });  // (P2 - P0) / 2
-			ExpectNear(curve.ArriveTangent(1), Vector3f{ 2.0f, 0.0f, 0.0f });
-			ExpectNear(curve.LeaveTangent(0), Vector3f{ 2.0f, 2.0f, 0.0f });  // 開いた端 = P1 - P0
-			ExpectNear(curve.ArriveTangent(2), Vector3f{ 2.0f, -2.0f, 0.0f }); // P2 - P1
+			ExpectNear(curve.GetLeaveTangentAtPoint(1), Vector3f{ 2.0f, 0.0f, 0.0f });  // (P2 - P0) / 2
+			ExpectNear(curve.GetArriveTangentAtPoint(1), Vector3f{ 2.0f, 0.0f, 0.0f });
+			ExpectNear(curve.GetLeaveTangentAtPoint(0), Vector3f{ 2.0f, 2.0f, 0.0f });  // 開いた端 = P1 - P0
+			ExpectNear(curve.GetArriveTangentAtPoint(2), Vector3f{ 2.0f, -2.0f, 0.0f }); // P2 - P1
 			// 通過点(曲線は制御点を通る)。
-			ExpectNear(curve.Position(1.0f), Vector3f{ 2.0f, 2.0f, 0.0f });
+			ExpectNear(curve.GetPositionAtKey(1.0f), Vector3f{ 2.0f, 2.0f, 0.0f });
 		}
 
 		TEST(SplineCurveTest, CurveTypeMirrorsLeaveTangentAndBreakKeepsBoth)
@@ -163,9 +163,9 @@ namespace zen::test
 			const SplineCurve curve{ Build({
 				MakePoint({ 0.0f, 0.0f, 0.0f }, SplinePointType::Curve, { 9.0f, 9.0f, 9.0f }, { 1.0f, 0.0f, 0.0f }),
 				MakePoint({ 1.0f, 0.0f, 0.0f }, SplinePointType::CurveBreak, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }) }) };
-			ExpectNear(curve.ArriveTangent(0), Vector3f{ 1.0f, 0.0f, 0.0f }); // Curve: 入 = 出
-			ExpectNear(curve.ArriveTangent(1), Vector3f{ 0.0f, 1.0f, 0.0f }); // CurveBreak: そのまま
-			ExpectNear(curve.LeaveTangent(1), Vector3f{ 0.0f, 0.0f, 1.0f });
+			ExpectNear(curve.GetArriveTangentAtPoint(0), Vector3f{ 1.0f, 0.0f, 0.0f }); // Curve: 入 = 出
+			ExpectNear(curve.GetArriveTangentAtPoint(1), Vector3f{ 0.0f, 1.0f, 0.0f }); // CurveBreak: そのまま
+			ExpectNear(curve.GetLeaveTangentAtPoint(1), Vector3f{ 0.0f, 0.0f, 1.0f });
 		}
 
 		TEST(SplineCurveTest, FindNearestKeyProjectsOntoCurve)
@@ -177,7 +177,7 @@ namespace zen::test
 			EXPECT_NEAR(curve.FindNearestKey(Vector3f{ 3.7f, 5.0f, -1.0f }), 0.37f, 1.0e-3f);
 			EXPECT_NEAR(curve.FindNearestKey(Vector3f{ 12.0f, 0.0f, 4.0f }), 1.4f, 1.0e-3f);
 			// 角(点 1)の近く: 両側の区間を見て近い方を返す。
-			ExpectNear(curve.Position(curve.FindNearestKey(Vector3f{ 11.0f, 0.0f, -1.0f })), Vector3f{ 10.0f, 0.0f, 0.0f }, 1.0e-3f);
+			ExpectNear(curve.GetPositionAtKey(curve.FindNearestKey(Vector3f{ 11.0f, 0.0f, -1.0f })), Vector3f{ 10.0f, 0.0f, 0.0f }, 1.0e-3f);
 		}
 
 		//------------------------------------------------------------------

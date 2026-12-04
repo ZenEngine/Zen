@@ -79,14 +79,14 @@ namespace zen::test
 			{
 				RenderView view{ MakePickingView({ DrawListTags::Wireframe, DrawListTags::Picking }) };
 				meshes.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Wireframe), 3u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 2u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::Wireframe), 3u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::Picking), 2u);
 			}
 			// 面の ID 再ラスタ(深度 EQUAL): GBuffer を集めない view でも不透明は載り、半透明だけのものは載らない。
 			{
 				RenderView view{ MakePickingView({ DrawListTags::Picking }) };
 				meshes.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 1u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::Picking), 1u);
 			}
 
 			meshes.ReleaseMesh(opaqueHandle);

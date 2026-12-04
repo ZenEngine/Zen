@@ -80,8 +80,8 @@ namespace zen
 	HairRasterOutput HairRasterPass::AddPass(RenderGraph& graph, const RenderView& view, const RGBufferHandle segments,
 		const uint32_t segmentCount, const RGBufferHandle colors, const RGTextureHandle sceneDepth, const HairRasterSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		const uint32_t tilesX{ (width + kTileSize - 1) / kTileSize };
 		const uint32_t tilesY{ (height + kTileSize - 1) / kTileSize };
 		const uint64_t tileCount{ static_cast<uint64_t>(tilesX) * tilesY };

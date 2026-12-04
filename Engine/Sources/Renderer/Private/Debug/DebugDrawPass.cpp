@@ -79,7 +79,7 @@ namespace zen
 		// = 他のシーン(プレビュー・サムネイル・PIE / 編集の別 World)の線分は最初から含まれない。
 		// 用途分類 → ショーフラグで絞る(Default = 分類なしは常に描く)= 4 分割で
 		// 「左はコリジョン表示・右は無し」が成立する。PIE は applyShowFlags=false で素通り。
-		const RenderViewSettings& settings{ view.Settings() };
+		const RenderViewSettings& settings{ view.GetSettings() };
 		const auto visible = [&settings](const DebugLineSegment& s) noexcept
 		{
 			const ShowFlags flag{ ShowFlagForDebugCategory(s.category) };
@@ -132,7 +132,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), viewConstantsVa = view.ViewConstantsUnjittered(),
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), viewConstantsVa = view.GetViewConstantsUnjittered(),
 				vertexSrv, baseOffset, depthVerts, alwaysVerts](
 				const RenderGraphRegistry& registry, const DebugDrawPassData& passData, rhi::CommandContext& commandContext)
 			{

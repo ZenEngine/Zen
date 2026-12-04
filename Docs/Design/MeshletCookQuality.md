@@ -7581,7 +7581,7 @@ c01 の遮蔽なしの比で、§30 = Zen 22.79M ÷ UE 16.13M = 1.41、§64 = Ze
   LOD(σ 6.7k)と遮蔽(σ 3.6k)で落ちる」形で、描くクラスタは σ 565(1.6%)しか揺れない。山はジッタの周期(8)の 2 位相に出て、その位相では
   画素以下の隙間から見える根が相 2 で約 250 復活し、木を丸ごと歩き直す(相 2 の Candidates が最大 3.4 万)。
 - **行列(コードで確認)**: 視錐台と LOD はジッタ無し(`GBufferNode.cpp` の `BuildMeshletFrustumPlanes(unjitteredViewProj, …)`)。Hi-Z は前フレーム(相 1)・
-  今フレーム(相 2 の hzb1)とも**ジッタ付きの射影で描いた深度**から作る。遮蔽の判定は相 1 = `view.PrevViewProj()`(ジッタ無し)、相 2 = `unjitteredViewProj`
+  今フレーム(相 2 の hzb1)とも**ジッタ付きの射影で描いた深度**から作る。遮蔽の判定は相 1 = `view.GetPrevViewProj()`(ジッタ無し)、相 2 = `unjitteredViewProj`
   = **Hi-Z を作った行列と、判定の行列がジッタの分(1 画素未満)ずれている**。
 - 直して比べた: `r.VisBuffer.Occlusion.MatchJitter 1`(相 1 = 前フレームの行列 × 前フレームのジッタ、相 2 = 今フレームのジッタ付き。`RenderView` に前フレームの
   ジッタを足した)。結果: Candidates の標準偏差 10,845(直す前 10,805)・範囲も同じ = **揺れは変わらない**。GPU(c01・AA 1・ABBA × 3 の中央値)

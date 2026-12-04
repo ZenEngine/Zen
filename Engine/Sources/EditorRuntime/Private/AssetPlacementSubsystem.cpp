@@ -292,7 +292,7 @@ namespace zen
 
 		// TAA ジッタ前(unjittered)の viewProj でレイ復元。
 		const RenderView view{ BuildRenderView(*camera, width, height) };
-		const Matrix44f invViewProj{ view.ViewProj().InverseFast() };
+		const Matrix44f invViewProj{ view.GetViewProj().InverseFast() };
 		Vector3f rayOrigin{};
 		Vector3f rayDir{};
 		PlacementRayFromUv(invViewProj, *camera, _u, _v, rayOrigin, rayDir);

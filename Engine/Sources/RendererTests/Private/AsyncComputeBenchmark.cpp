@@ -259,14 +259,14 @@ namespace zen::test
 						view.SetViewTransforms(worldToView, viewToClip);
 						view.SetViewId(1);
 						view.SetFrameIndex(++frameIndex);
-						view.SetPrevViewProj(view.ViewProj());
+						view.SetPrevViewProj(view.GetViewProj());
 						RenderViewSettings viewSettings{};
 						viewSettings.showGrid = false;
 						view.SetSettings(viewSettings);
 
 						PerViewConstants perView{};
-						perView.viewProj = view.ViewProj();
-						perView.invViewProj = view.ViewProj().InverseFast();
+						perView.viewProj = view.GetViewProj();
+						perView.invViewProj = view.GetViewProj().InverseFast();
 						perView.cameraWorldPos = eye;
 						perView.prevViewProj = perView.viewProj;
 						perView.prevInvViewProj = perView.invViewProj;

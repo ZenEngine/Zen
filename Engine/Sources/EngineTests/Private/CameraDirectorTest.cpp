@@ -383,7 +383,7 @@ namespace
 	// view 空間で前方 distance(z_view = -distance)の点の reverse-Z 深度(正射影は w=1)。
 	float OrthoDepthAt(const RenderView& view, const float distance)
 	{
-		const Vector4f clip{ view.ViewToClip() * Vector4f{ 0.0f, 0.0f, -distance, 1.0f } };
+		const Vector4f clip{ view.GetViewToClip() * Vector4f{ 0.0f, 0.0f, -distance, 1.0f } };
 		return clip.GetZ() / clip.GetW();
 	}
 }
@@ -400,16 +400,16 @@ TEST(RenderViewBuilderTest, OrthographicUsesCameraDepthRangeWhenFarIsSet)
 	EXPECT_NEAR(OrthoDepthAt(view, 0.5f), 1.0f, 1e-5f);   // near = 1(reverse-Z)
 	EXPECT_NEAR(OrthoDepthAt(view, 100.0f), 0.0f, 1e-5f); // far = 0
 	// 縦は半高 6 = 画面の上端、横は縦横比 2 で半幅 12。
-	const Vector4f corner{ view.ViewToClip() * Vector4f{ 12.0f, 6.0f, -10.0f, 1.0f } };
+	const Vector4f corner{ view.GetViewToClip() * Vector4f{ 12.0f, 6.0f, -10.0f, 1.0f } };
 	EXPECT_NEAR(corner.GetX(), 1.0f, 1e-5f);
 	EXPECT_NEAR(corner.GetY(), 1.0f, 1e-5f);
-	EXPECT_FLOAT_EQ(view.NearPlane(), 0.5f);
+	EXPECT_FLOAT_EQ(view.GetNearPlane(), 0.5f);
 
 	// near は負でもよい(カメラ平面の背後も映す)。距離として読む NearPlane は 0 で止める。
 	camera.nearPlane = -10.0f;
 	const RenderView behind{ BuildRenderView(camera, 200, 100) };
 	EXPECT_NEAR(OrthoDepthAt(behind, -10.0f), 1.0f, 1e-5f);
-	EXPECT_FLOAT_EQ(behind.NearPlane(), 0.0f);
+	EXPECT_FLOAT_EQ(behind.GetNearPlane(), 0.0f);
 
 	// 範囲が成り立たない値でも行列は有限(最小の幅へ寄せる)。
 	camera.nearPlane = 5.0f;
@@ -422,7 +422,7 @@ TEST(RenderViewBuilderTest, OrthographicUsesCameraDepthRangeWhenFarIsSet)
 	camera.nearPlane = 1.0e5f;
 	camera.farPlane = 1.0e3f;
 	const RenderView largeNear{ BuildRenderView(camera, 200, 100) };
-	const Matrix44f& m{ largeNear.ViewToClip() };
+	const Matrix44f& m{ largeNear.GetViewToClip() };
 	for (int32_t column{ 0 }; column < 4; ++column)
 	{
 		const Vector4f c{ m.GetColumn(column) };

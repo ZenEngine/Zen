@@ -104,8 +104,8 @@ namespace zen
 	RGTextureHandle DepthOfFieldPass::AddPasses(RenderGraph& graph, const DepthOfFieldInputs& inputs,
 		const DepthOfFieldParams& settings, const RenderView& view, const bool debugView)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 		if (width < 16 || height < 16 || !inputs.sceneColor.IsValid() || !inputs.sceneDepth.IsValid())
 		{
 			return inputs.sceneColor;
@@ -149,7 +149,7 @@ namespace zen
 		base.halfHeight = halfHeight;
 		base.tileCountX = tileCountX;
 		base.tileCountY = tileCountY;
-		base.cameraNear = view.NearPlane();
+		base.cameraNear = view.GetNearPlane();
 		base.focusDistance = (std::max)(settings.focusDistance, 0.01f);
 		base.cocScale = ComputeCocScalePixels(settings, width) * (std::clamp)(settings.amount, 0.0f, 1.0f); // amount = CoC の倍率(0 = ボケなし)
 		base.maxCocPixels = (std::max)(settings.maxCocPixels, 1.0f);
@@ -160,7 +160,7 @@ namespace zen
 		base.scatterThreshold = scatterEnabled ? settings.scatterThreshold : 0.0f;
 		base.maxSprites = kMaxSprites;
 		base.temporalBlend = temporalEnabled ? (std::clamp)(settings.temporalBlend, 0.0f, 0.95f) : 0.0f;
-		base.frameIndex = static_cast<uint32_t>(view.FrameIndex());
+		base.frameIndex = static_cast<uint32_t>(view.GetFrameIndex());
 		base.historyValid = 0.0f;
 		base.colorSrv = base.depthSrv = base.thinLayerSrv = base.halfColorUav = base.halfCocUav = kInvalidIndex;
 		base.halfColorSrv = base.halfCocSrv = base.tileUav = base.tileSrv = base.tileDilatedUav = kInvalidIndex;
@@ -335,8 +335,8 @@ namespace zen
 		if (temporalEnabled)
 		{
 			const rhi::TextureDesc historyDesc{ MakeTextureDesc(halfWidth, halfHeight, rhi::TextureFormat::R16G16B16A16_Float, kUavSrv) };
-			const HistoryTextureHandles farHistory{ inputs.farHistory->Import(graph, historyDesc, view.HistoryKey()) };
-			const HistoryTextureHandles nearHistory{ inputs.nearHistory->Import(graph, historyDesc, view.HistoryKey()) };
+			const HistoryTextureHandles farHistory{ inputs.farHistory->Import(graph, historyDesc, view.GetHistoryKey()) };
+			const HistoryTextureHandles nearHistory{ inputs.nearHistory->Import(graph, historyDesc, view.GetHistoryKey()) };
 			const bool valid{ farHistory.valid && nearHistory.valid };
 			const bool hasVelocity{ inputs.velocity.IsValid() };
 			(void)graph.AddComputePass<PassData>(u8"DofTemporal",
@@ -355,7 +355,7 @@ namespace zen
 					data.uav1 = builder.Write(graph.CreateUAV(nearHistory.cur));
 				},
 				[device = &_device, pipeline = _temporalPipeline, base, valid, hasVelocity,
-					viewConstantsVa = view.ViewConstants(), halfWidth, halfHeight](
+					viewConstantsVa = view.GetViewConstants(), halfWidth, halfHeight](
 					const RenderGraphRegistry& registry, const PassData& data, rhi::CommandContext& ctx)
 				{
 					dofgen::gDofCB constants{ base };

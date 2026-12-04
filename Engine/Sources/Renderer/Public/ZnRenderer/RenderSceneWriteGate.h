@@ -34,7 +34,7 @@ namespace zen
 	*
 	* **sim と描画を重ねるとき**(描画の連鎖が別のスレッドで走る。同設計書 §7-5 の段 7):
 	*  - 同期点の窓とバリアへ入る前に、**描画の連鎖が手持ちのフレームを処理し終えるのを待つ**(SetRenderChainWaiter で登録した関数を呼ぶ)。
-	*    フレーム駆動(EngineLoop)は同期点の頭で自分で待つが、プレビューなどフレームの途中で自前の窓 / バリアを開く経路も、これで安全になる。
+	*    フレーム駆動(EngineLoop)は同期点の頭で自分で待つが、フレームの途中でバリアを開く経路(プレビューの scene を作る / 壊す、など)も、これで安全になる。
 	*  - 描画の連鎖のスレッドは MarkRenderChainThread で印を付ける。そのスレッドからの NoteWrite / NoteSharedServiceUse は描画側の利用なので
 	*    数えない(窓外書き込みの集計はゲームスレッドの物だけ)。
 	*/
@@ -152,7 +152,7 @@ namespace zen
 		RenderSceneFreezeScope& operator=(const RenderSceneFreezeScope&) = delete;
 	};
 
-	/** World → 描画の同期点を囲う。入れ子可(プレビュー等の所有側が自前で flush する経路も同じ窓)。 */
+	/** World から描画への同期点を囲う。入れ子可。 */
 	class RenderSceneSyncWindowScope final
 	{
 	public:

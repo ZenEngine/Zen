@@ -180,8 +180,8 @@ namespace zen
 			{
 				// カリング/LOD 選択は **unjittered** 行列で行う(TAA のサブピクセルジッタを可視判定に
 				// 入れない=境界メッシュレットの出入り・LOD 段のフレーム毎フリップを防ぐ)。
-				// ラスタ/リゾルブは従来通りジッタ入り view.ViewProj()(描画・深度復元との整合)。
-				Matrix44f unjitteredClip{ view.ViewToClip() };
+				// ラスタ/リゾルブは従来通りジッタ入り view.GetViewProj()(描画・深度復元との整合)。
+				Matrix44f unjitteredClip{ view.GetViewToClip() };
 				{
 					float m[16];
 					std::memcpy(m, &unjitteredClip, sizeof(m));
@@ -189,26 +189,26 @@ namespace zen
 					// 透視(m[11]=-1)= 列 2 減算 / 正射影(m[11]=0)= 列 3(平行移動)加算。
 					if (m[11] != 0.0f)
 					{
-						m[8] += view.JitterX();
-						m[9] += view.JitterY();
+						m[8] += view.GetJitterX();
+						m[9] += view.GetJitterY();
 					}
 					else
 					{
-						m[12] -= view.JitterX();
-						m[13] -= view.JitterY();
+						m[12] -= view.GetJitterX();
+						m[13] -= view.GetJitterY();
 					}
 					std::memcpy(&unjitteredClip, m, sizeof(m));
 				}
-				const Matrix44f unjitteredViewProj{ unjitteredClip * view.WorldToView() };
+				const Matrix44f unjitteredViewProj{ unjitteredClip * view.GetWorldToView() };
 
 				MeshletCullViewParams cullView{};
 				BuildMeshletFrustumPlanes(unjitteredViewProj, cullView.frustumPlanes);
-				cullView.cameraPos = view.CameraPosition();
+				cullView.cameraPos = view.GetCameraPosition();
 					// 透視の投影誤差は焦点距離[px]と、LOD 球全体の奥行き・視線角の上界から換算する。
 				// 正射影は距離不変で 0.5·画面高/halfHeight = px/world がそのまま係数(orthoLod)。
 				cullView.lodScale = 0.5f * static_cast<float>(height) * ProjectionScaleY(unjitteredClip);
 				cullView.orthoLod = IsOrthographicProjection(unjitteredClip);
-				cullView.viewForward = view.CameraForward();
+				cullView.viewForward = view.GetCameraForward();
 				cullView.lodPixelThreshold = GCVarVisBufferLodError.Get();
 				cullView.occlusionMinHzbTexels = static_cast<uint32_t>((std::max)(1, GCVarVisBufferOcclusionMinTexels.Get()));
 				cullView.clusterLodEnabled = GCVarVisBufferClusterLod.Get() != 0;
@@ -240,9 +240,9 @@ namespace zen
 					hzbDesc.format = rhi::TextureFormat::R32_Float;
 					hzbDesc.numMipLevels = static_cast<uint8_t>(hzbLevels);
 					hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-					const HistoryTextureHandles hzbHist{ hzbHistory.Import(graph, hzbDesc, view.HistoryKey()) };
+					const HistoryTextureHandles hzbHist{ hzbHistory.Import(graph, hzbDesc, view.GetHistoryKey()) };
 					hzbCur = hzbHist.cur;
-					cullView.prevViewProj = view.PrevViewProj();
+					cullView.prevViewProj = view.GetPrevViewProj();
 					if (hzbHist.valid) // 初回/リサイズ/カメラカットは prev 未確定 → テストしない
 					{
 						cullView.hzb = hzbHist.prev;
@@ -250,7 +250,7 @@ namespace zen
 						cullView.hzbHeight = hzbH;
 						cullView.hzbMipCount = hzbLevels;
 						cullView.occlusionEnabled = true;
-						cullView.occlusionDebug = view.Settings().occlusionDebug != 0; // 赤塗り可視化(カリングしない)
+						cullView.occlusionDebug = view.GetSettings().occlusionDebug != 0; // 赤塗り可視化(カリングしない)
 					}
 				}
 
@@ -286,14 +286,14 @@ namespace zen
 					{
 						// SW 分類時に範囲の印を付ける。初期化はカリングのインスタンス判定に同居する。
 						cullView.swTileMarks = VisBufferSwRasterPass::CreateTileMarks(graph, width, height);
-						cullView.swTileViewProj = view.ViewProj(); // 実際にラスタするジッタ込みの行列。
+						cullView.swTileViewProj = view.GetViewProj(); // 実際にラスタするジッタ込みの行列。
 						cullView.swTileWidth = width;
 						cullView.swTileHeight = height;
 					}
 				}
 				const MaterialBufferRef materialBuffer{ scene->GetMaterialSystem().GraphRef(graph) };
 				// Overdraw 可視化のときだけ HW ラスタ PS が画素毎カウンタを計上する(他モードはコストゼロ)。
-				const bool countOverdraw{ view.Settings().viewMode == ViewMode::Overdraw };
+				const bool countOverdraw{ view.GetSettings().viewMode == ViewMode::Overdraw };
 				const auto rasterize = [&](const MeshletCullOutputs& cull, const Matrix44f& rasterViewProj) -> VisBufferOutput
 				{
 					if (swRasterAll)
@@ -302,7 +302,7 @@ namespace zen
 							graph, width, height, *meshletScene, cull, rasterViewProj) };
 						// SW は masked スロットを描かない契約 → HW のマスクラスタ(バケット毎 dispatch)を追記。
 						_visBufferPass->AddMaskedPass(graph, *meshletScene, cull, sw, rasterViewProj, materialBuffer,
-							view.TimeSeconds());
+							view.GetTimeSeconds());
 						return sw;
 					}
 					if (hybrid && cull.slotClass.IsValid() && GCVarVisBufferSwFirst.Get() != 0)
@@ -313,13 +313,13 @@ namespace zen
 						_visBufferSwRasterPass->AddMergePass(graph, width, height, *meshletScene, cull,
 							rasterViewProj, target, true, cullView.swTileMarks);
 						_visBufferPass->AddRasterToTargetPass(graph, *meshletScene, cull, target,
-							rasterViewProj, true, materialBuffer, view.TimeSeconds());
+							rasterViewProj, true, materialBuffer, view.GetTimeSeconds());
 						return target;
 					}
 					// HW ラスタ。hybrid 時はカリングが分類した SW スロット(cull.slotClass)を SW に譲る
 					// (masked バケットは AddPass 内で opaque の後にバケット毎 dispatch される)。
 					VisBufferOutput hw{ _visBufferPass->AddPass(graph, width, height, *meshletScene, cull,
-						rasterViewProj, hybrid, materialBuffer, view.TimeSeconds(), countOverdraw) };
+						rasterViewProj, hybrid, materialBuffer, view.GetTimeSeconds(), countOverdraw) };
 					if (hybrid)
 					{
 						// SW スロットを SW でラスタし、HW ターゲットへ深度テスト Greater でマージ追記(各クラスタ 1 回描き)。
@@ -352,7 +352,7 @@ namespace zen
 				cullView.occlusionClusterBox = GCVarVisBufferOcclusionClusterBox.Get() != 0;
 				cullView.coneCullEnabled = GCVarVisBufferConeCull.Get() != 0;
 				// viewport.occlusiondebug 2 = 分類の診断: 二相の既定と同じ判定(画面の中の部分の矩形)で、代わりの判定の結果も数える。
-				const bool occlusionClassify{ cullView.occlusionDebug && view.Settings().occlusionDebug == 2 };
+				const bool occlusionClassify{ cullView.occlusionDebug && view.GetSettings().occlusionDebug == 2 };
 				if (occlusionClassify)
 				{
 					cullView.occlusionClassify = true;
@@ -367,9 +367,9 @@ namespace zen
 				MeshletCullOutputs cullOutputs{};
 				VisBufferOutput visBuffer{};
 				// 描画量の計数(stats.Meshlet): MaxFramesInFlight 前の結果を読んで集計・ログ(無効なら何もしない)。
-				_meshletStats->BeginFrame(view.FrameIndex());
+				_meshletStats->BeginFrame(view.GetFrameIndex());
 				// インスタンスごとの可視性: MaxFramesInFlight 前の結果を view 状態へ展開する(テクスチャストリーミングの見積もりが次のフレームで読む)。
-				_instanceVisibilityPass->Resolve(*meshletScene, ctx.state, view.FrameIndex());
+				_instanceVisibilityPass->Resolve(*meshletScene, ctx.state, view.GetFrameIndex());
 				cullView.audit = _meshletStats->DumpRequested(); // 監査(MeshletHierarchyCull.md §13): 書き出しのフレームの主ビュー相 1
 				bool historyHzbWritten{ false };  // 二相 = 履歴 cur へ Hi-Z を書き済み
 				bool legacyComposited{ false };   // インターリーブ順 = レガシーを相1 直後に描き済み(リゾルブは相2 の後)
@@ -382,8 +382,8 @@ namespace zen
 				// 勝った画素)を除いて全画素を 1 回で評価する(MPH の PatchVIS ステンシルの代わり)。
 				// Meshlet/PipelineAttribution 可視化はフル payload が要る(相2クリアで消える)ので従来順へ落とす。
 				const bool interleaved{ twoPhase
-					&& view.Settings().viewMode != ViewMode::Meshlet
-					&& view.Settings().viewMode != ViewMode::PipelineAttribution };
+					&& view.GetSettings().viewMode != ViewMode::Meshlet
+					&& view.GetSettings().viewMode != ViewMode::PipelineAttribution };
 				if (twoPhase)
 				{
 					// 相1: 前フレーム Hi-Z カリング + occluded を deferred へ退避 → **最終ターゲットへ描く(保持)**。
@@ -392,7 +392,7 @@ namespace zen
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, phase1View);
 					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
 						/*appendRange*/ false, /*swSplit*/ cullOutputs.swDispatchArgs.IsValid(), MeshletStats::Slot::MainPhase1);
-					visBuffer = rasterize(cullOutputs, view.ViewProj()); // 相1 raster(Clear_Store・保持。hybrid は SW の合成まで)
+					visBuffer = rasterize(cullOutputs, view.GetViewProj()); // 相1 raster(Clear_Store・保持。hybrid は SW の合成まで)
 					if (interleaved && cullOutputs.capacity > 0)
 					{
 						// レガシー(非メッシュレット)を相1 ラスタ直後に描く(深度テストで手前勝ち。相2 のオクルーダに入る)。
@@ -434,7 +434,7 @@ namespace zen
 						// (本体 VisBuffer = 相1+相2 の最終状態。ピッキング / デバッグビュー / velocity が読む契約)。
 						const RGTextureHandle phase2Payload{ _visBufferPass->AddAppendPass(graph, *meshletScene,
 							cullOutputs.visibleList, deferredOut.meshDispatchArgs, cullOutputs.counters,
-							cullOutputs.capacity, visBuffer, view.ViewProj(), materialBuffer, view.TimeSeconds(),
+							cullOutputs.capacity, visBuffer, view.GetViewProj(), materialBuffer, view.GetTimeSeconds(),
 							/*separatePayload=*/legacyComposited) };
 						meshletVelocityDraw.deferredArgs = deferredOut.meshDispatchArgs; // velocity も復活分を描く
 						if (legacyComposited)
@@ -449,7 +449,7 @@ namespace zen
 					cullOutputs = _meshletCullPass->AddPasses(graph, *meshletScene, cullView);
 					_meshletStats->AddCount(graph, *meshletScene, cullOutputs, cullOutputs.meshDispatchArgs,
 						/*appendRange*/ false, /*swSplit*/ cullOutputs.swDispatchArgs.IsValid(), MeshletStats::Slot::MainPhase1);
-					visBuffer = rasterize(cullOutputs, view.ViewProj());
+					visBuffer = rasterize(cullOutputs, view.GetViewProj());
 					if (occlusionClassify)
 					{
 						// 診断: 遮蔽なしで描いた VisBuffer の画素を持つスロットに印を付けて度数を数える(読み戻しは AddOcclusionProbeReadback)。
@@ -464,8 +464,6 @@ namespace zen
 
 				if (cullOutputs.capacity > 0)
 				{
-					// 相 1 + 相 2 が決まった後: 描かれたクラスタからインスタンスごとの可視ビットを作って読み戻す。
-					_instanceVisibilityPass->AddPasses(graph, *meshletScene, cullOutputs, ctx.state, view.FrameIndex());
 					visBufferTexture = visBuffer.visBuffer;
 					gbufferProduct.overdrawBuffer = visBuffer.overdraw;
 					meshletCull = cullOutputs;
@@ -484,7 +482,7 @@ namespace zen
 					{
 						const ExposureParams& exposureSettings{ PostProcessOf(view).Get<ExposureParams>() };
 						const bool useState{ exposureSettings.mode != ExposureMode::Manual
-							&& ctx.state.AutoExposureStateUsableFor(view.TemporalEpoch()) };
+							&& ctx.state.AutoExposureStateUsableFor(view.GetTemporalEpoch()) };
 						resolveExposure.stateSrvPlusOne = useState ? _device.GetSrvIndex(ctx.state.autoExposure.exposure) + 1u : 0u;
 						resolveExposure.manual = exposureSettings.ManualExposure();
 					}
@@ -498,8 +496,8 @@ namespace zen
 							: RGTextureHandle{} };
 						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
-							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
+							*meshletScene, cullOutputs, visBuffer, view.GetViewProj(), cullView.cameraPos,
+							materialBuffer, view.GetTimeSeconds(), gbuffer, legacyMask,
 							scene->GetTerrainFeature().SurfaceWrites(graph), // 地形の合成地表(今フレーム書き)への依存
 							resolveExposure);
 					}
@@ -524,8 +522,8 @@ namespace zen
 						// この後に宣言される(ShadowRenderer は AfterGBuffer 先頭。Decal/SSAO は G-Buffer を待つので後ろ)。
 						const RenderGraph::AsyncComputeScope asyncScope{ graph, VisBufferResolveAsyncEnabled() };
 						_visBufferResolvePass->AddResolvePasses(graph, width, height,
-							*meshletScene, cullOutputs, visBuffer, view.ViewProj(), cullView.cameraPos,
-							materialBuffer, view.TimeSeconds(), gbuffer, legacyMask,
+							*meshletScene, cullOutputs, visBuffer, view.GetViewProj(), cullView.cameraPos,
+							materialBuffer, view.GetTimeSeconds(), gbuffer, legacyMask,
 							scene->GetTerrainFeature().SurfaceWrites(graph), // 地形の合成地表(今フレーム書き)への依存
 							resolveExposure);
 					}
@@ -535,8 +533,16 @@ namespace zen
 					{
 						_hzbPass->AddPassInto(graph, gbuffer.depth, width, height, hzbCur, hzbLevels);
 					}
+					// 今フレームの Hi-Z が書かれた後: インスタンスの箱を当てて、隠れているインスタンスのビットを作って読み戻す
+					// (テクスチャストリーミングの見積もり用。Hi-Z が無いフレーム = r.VisBuffer.Occlusion 0 は積まない = 全部見えている扱い)。
+					if (hzbCur.IsValid())
+					{
+						_instanceVisibilityPass->AddPasses(graph, *meshletScene, MeshletInstanceVisibilityInputs{ .hzb = hzbCur,
+							.hzbWidth = HzbPass::HalfDimension(width), .hzbHeight = HzbPass::HalfDimension(height), .hzbMipCount = hzbLevels,
+							.probeFlags = cullView.occlusionMinHzbTexels, .viewProj = unjitteredViewProj }, ctx.state, view.GetFrameIndex());
+					}
 					// occlusion 判定の集計ダンプ(occlusionDebug 時のみ。over-cull の原因特定用)。
-					if (view.Settings().occlusionDebug != 0)
+					if (view.GetSettings().occlusionDebug != 0)
 					{
 						AddOcclusionProbeReadback(graph, cullOutputs, ctx.state);
 					}
@@ -559,7 +565,7 @@ namespace zen
 		{
 			const std::lock_guard lock{ g_rawDumpRequestMutex };
 			if (g_rawDumpRequest.empty()) { return; }
-			if (ctx.view.Settings().viewMode != ViewMode::Lit || ctx.branch != RenderBranch::Main) { return; }
+			if (ctx.view.GetSettings().viewMode != ViewMode::Lit || ctx.branch != RenderBranch::Main) { return; }
 			request = std::move(g_rawDumpRequest);
 			g_rawDumpRequest = String{};
 		}
@@ -643,8 +649,8 @@ namespace zen
 		std::ostringstream json{};
 		json.imbue(std::locale::classic());
 		json << std::setprecision(std::numeric_limits<float>::max_digits10)
-			<< "{\n\"schemaVersion\":1,\n\"frame\":" << ctx.frameIndex << ",\n\"viewFrame\":" << ctx.view.FrameIndex()
-			<< ",\n\"timeSeconds\":" << ctx.view.TimeSeconds()
+			<< "{\n\"schemaVersion\":1,\n\"frame\":" << ctx.frameIndex << ",\n\"viewFrame\":" << ctx.view.GetFrameIndex()
+			<< ",\n\"timeSeconds\":" << ctx.view.GetTimeSeconds()
 			<< ",\n\"requestName\":" << std::quoted(reinterpret_cast<const char*>(request.c_str()))
 			<< ",\n\"width\":" << ctx.width << ",\n\"height\":" << ctx.height << ",\n\"capacity\":" << cull.capacity
 			<< ",\n\"capturePoint\":\"afterGBufferResolveBeforeDecals\",\n\"viewMode\":\"Lit\","
@@ -652,7 +658,7 @@ namespace zen
 			<< "\n\"diagnosticChangesScheduling\":true,\n\"viewProjColumns\":[";
 		for (int32_t column{ 0 }; column < 4; ++column)
 		{
-			const Vector4f v{ ctx.view.ViewProj().GetColumn(column) };
+			const Vector4f v{ ctx.view.GetViewProj().GetColumn(column) };
 			json << (column == 0 ? "[" : ",[") << v.GetX() << ',' << v.GetY() << ',' << v.GetZ() << ',' << v.GetW() << ']';
 		}
 		json << "],\n\"cvars\":{";

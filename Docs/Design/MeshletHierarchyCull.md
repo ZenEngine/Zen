@@ -447,9 +447,9 @@ Zen はインスタンスのカリング(視錐台だけ)ではなく木の根(�
 
 ## 12. 遮蔽の判定の行列とジッタ / bitset の範囲(2026-11-04)
 - **行列**: 視錐台と LOD はジッタ無し(`GBufferNode.cpp` の `unjitteredViewProj`)。Hi-Z は前フレーム(相 1)も今フレーム(相 2 の hzb1)もジッタ付きの射影で描いた
-  深度から作る。遮蔽の判定は既定で相 1 = `view.PrevViewProj()`(ジッタ無し)、相 2 = `unjitteredViewProj` = Hi-Z と判定がジッタの分(1 画素未満)ずれる。
+  深度から作る。遮蔽の判定は既定で相 1 = `view.GetPrevViewProj()`(ジッタ無し)、相 2 = `unjitteredViewProj` = Hi-Z と判定がジッタの分(1 画素未満)ずれる。
 - 試した `r.VisBuffer.Occlusion.MatchJitter`(**効果なしでコードから外した**。2026-11-04)。1 = 判定もジッタ付き(相 1 = 前フレームの行列 × 前フレームのジッタ `RenderView::PrevJitterX/Y`、
-  相 2 = `view.ViewProj()`)。視錐台・LOD は常にジッタ無し。AA ありの c01 で 1 にしても Candidates の揺れ(σ 10.8k)・GPU(+0.04 ms = 雑音)とも変わらなかった
+  相 2 = `view.GetViewProj()`)。視錐台・LOD は常にジッタ無し。AA ありの c01 で 1 にしても Candidates の揺れ(σ 10.8k)・GPU(+0.04 ms = 雑音)とも変わらなかった
   (MeshletCookQuality.md §80.1)ので外した(遮蔽の判定は今もジッタ無しの行列のまま)。揺れは判定の行列ではなく、ジッタ付きの深度で画素以下の隙間が位相ごとに開閉することから来る。
 - **bitset の範囲**: 相 1 / 相 2 の bitset の消去(`MeshletHierarchyClear*`)はカリングの counters[byte 4](今フレームに予約した枠の数)を読んで範囲の中だけを消し、
   `MeshletBitBlockScan` は範囲の外のブロックのグループを返す。範囲の外に前のフレームの bit が残っても、判定・詰めは同じ範囲しか読まない。

@@ -17,7 +17,7 @@
 #include <ZnRenderer/GpuLight.h>
 #include <ZnRhi/Rhi.h>
 #include <ZnCore/Console/Console.h>
-#include <ZnCore/Hal/PlatformMisc.h>
+#include <ZnCore/Misc/CommandLine.h>
 #include <ZnCore/Math/MathUtility.h>
 #include <ZnCore/Math/Matrix44.h>
 #include <ZnCore/Math/Quaternion.h>
@@ -64,8 +64,10 @@ ZEN_THIRD_PARTY_INCLUDES_END
 //     --cloud-ab-yaw=<度>            カメラの方位(既定 0。世界に固定の模様か画面に固定の模様かを見分けるときに振る)
 //     --cloud-ab-set=k=v,k=v         雲のパラメータの上書き(VolumetricCloudsParams の項目名。例 noiseScale=0.6,extinction=130)
 //     --cloud-ab-influence-toptype=<v> / -bottomtype=<v>   見本の Top Type(既定 0.40 = p23 の積雲)/ Bottom Type(既定 0.25)
-//     --cloud-ab-influence=p35       Influence NDF の見本(2022 p35 の構図)を渡す。狙った位置に置くには r.VolumetricClouds.NdfWarpTiles_0 を併用
-//     --cloud-ab-exec=a;b            コンソール行(空白は _ で書く。例 r.VolumetricClouds_2 = dimensional profile の可視化)
+//     --cloud-ab-influence=p35       Influence NDF の見本(2022 p35 の構図)を渡す。狙った位置に置くには "--cloud-ab-exec=r.VolumetricClouds.NdfWarpTiles 0" を併用
+//     --cloud-ab-influence-file=<path>    地図を生データで置き換える(512^2 RGBA8)。--cloud-ab-influence-file-b=<path> で B 側(R = 雲頂の高さ、A = マスク)も渡す
+//     --cloud-ab-noise-file=<path>   低周波の 3D ノイズを生データで置き換える(128^3 RGBA8、mip 0〜4 を順に詰めたもの)
+//     "--cloud-ab-exec=a;b"         コンソール行(; 区切り。行に空白が入るので引数全体を引用符で囲む。例 "--cloud-ab-exec=r.VolumetricClouds 2" = dimensional profile の可視化)
 //
 // 固定するもの: カメラ / 太陽 / 天候 / 風 / 露出 / 時刻。frameIndex だけを進めて時間再構成を収束させる
 // (低解像度マーチ 4x4 の 1/16 更新なので、履歴が満ちるまで 1 周期では足りない)。
@@ -83,17 +85,15 @@ namespace zen::test
 		/** 収束フレーム数。時間再構成 1 周期 = 16。履歴の重みが十分落ち着くまで 4 周期回す。 */
 		constexpr uint32_t kConvergeFrames{ 64 };
 
-		/** テスト exe の引数 `--name=value` の値。引数が無い・値が空なら fallback。 */
-		[[nodiscard]] std::string OptionOr(const wchar_t* name, const char* fallback)
+		/** テスト exe の引数 `--name=value` の値(name は `--` を除いた名前)。引数が無い・値が空なら fallback。 */
+		[[nodiscard]] std::string OptionOr(const char8_t* name, const char* fallback)
 		{
-			wchar_t buffer[256]{};
-			if (!PlatformMisc::FindCommandLineOption(name, buffer, std::size(buffer)) || buffer[0] == L'\0')
+			const std::optional<StringView> value{ CommandLine::Get().GetOptionValue(name) };
+			if (!value.has_value() || value->IsEmpty())
 			{
 				return std::string{ fallback };
 			}
-			std::string value{};
-			for (size_t i = 0; i < std::size(buffer) && buffer[i] != L'\0'; ++i) { value.push_back(static_cast<char>(buffer[i])); } // ラベルは ASCII のみ
-			return value;
+			return std::string{ reinterpret_cast<const char*>(value->data()), value->size() };
 		}
 
 		[[nodiscard]] std::filesystem::path OutputDir()
@@ -326,8 +326,8 @@ namespace zen::test
 		{
 			GTEST_SKIP() << "RHI デバイスを生成できません。";
 		}
-		const std::string label{ OptionOr(L"--cloud-ab-label", "A") };
-		const std::string reference{ OptionOr(L"--cloud-ab-ref", "A") };
+		const std::string label{ OptionOr(u8"cloud-ab-label", "A") };
+		const std::string reference{ OptionOr(u8"cloud-ab-ref", "A") };
 		const std::filesystem::path dir{ OutputDir() };
 
 		RenderSystem system{ std::move(device) };
@@ -353,13 +353,14 @@ namespace zen::test
 			// --cloud-ab-model=hzd: 前作(Horizon Zero Dawn)の式に切り替え、資料の値を入れる。--cloud-ab-exec と --cloud-ab-set はこの後に効く(上書きできる)。
 			//   雲層 1.5〜5.0 km(GPU Pro 7 4.5.1: 高度 1.5 km から厚さ 3.5 km)、地図 60 km(同 4.3.3)、風による傾き 0.5 km(同 4.3.4)。
 			//   地図の模様の細かさ(patternRepeat 2)は資料に無い(撮影で決めた値)。
-			if (OptionOr(L"--cloud-ab-model", "fw") == "hzd")
+			if (OptionOr(u8"cloud-ab-model", "fw") == "hzd")
 			{
 				(void)console.Execute(u8"r.VolumetricClouds.DensityModel 1");
 				clouds.settings.layerMinKm = 1.5f;
 				clouds.settings.layerMaxKm = 5.0f;
 				clouds.settings.ndfExtentKm = 60.0f;
 				clouds.settings.windSkewKm = 0.5f;
+				clouds.settings.windRiseRatio = 0.1f; // GPU Pro 7 4.3.4: ノイズを流す向きに (0, 0.1, 0) を足す
 				clouds.settings.maxMarchKm = 35.0f; // [2015 p47]「半径 35,000 m まで描く」。15,000 m から先を被覆 50% 前後の積雲へ寄せる処理は入れていない
 				clouds.weather.patternRepeat = 2;
 				// 3D ノイズの世界での大きさと消散係数は資料に値が無い。[2017 p38](低周波ノイズだけの絵)に合わせて撮影で決めた値:
@@ -372,7 +373,7 @@ namespace zen::test
 				clouds.settings.extinction = 150.0f;
 				// 高周波の周期は 0.67 km(1.5 /km)。高周波ノイズを [2015 p34] の画像に合わせた(セル数 3 / 6 / 8 の 2 段重ね)あとは、
 				// 0.33 km(3 /km)だと房が読む mip の 1 テクセルより小さくなって面が滑らかになる。0.67 km で雲の面に中くらいの房(200 m 前後)が並ぶ。1 km も大差ない。
-				(void)console.Execute(u8"r.VolumetricClouds.DetailNoiseScale 1.5");
+				clouds.settings.detailNoiseScale = 1.5f;
 				// 被覆の倍率 0.65: 地図の被覆([2017 p56] の図に合わせた分布。雲の中の中央値 0.62)のままだと、資料どおりの式では
 				// 3D ノイズが本体を削れず箱になる(密度が 0 になるのは base_cloud × 勾配 <= 1 - 被覆。base_cloud の 5〜95% は 0.49〜0.75)。
 				// 0.55 / 0.65 / 0.75 / 0.85 / 1.0 を撮り比べ、[2017 p39] の房のある積雲に最も近い値(資料に無い値)。
@@ -391,14 +392,13 @@ namespace zen::test
 				// 太陽へ向かう円錐の長さ(7 点で密度を足す範囲。資料に無い値)。0.3 km と 1 km を撮り比べ、短い方が雲の面の房(100〜200 m)が陰になる。
 				clouds.settings.lightMarchKm = 0.3f;
 			}
-			const std::string exec{ OptionOr(L"--cloud-ab-exec", "") };
+			const std::string exec{ OptionOr(u8"cloud-ab-exec", "") };
 			size_t begin{ 0 };
 			while (begin < exec.size())
 			{
 				size_t end{ exec.find(';', begin) };
 				if (end == std::string::npos) { end = exec.size(); }
 				std::string line{ exec.substr(begin, end - begin) };
-				for (char& ch : line) { if (ch == '_') { ch = ' '; } }
 				if (!line.empty())
 				{
 					const std::u8string u8line{ line.begin(), line.end() };
@@ -409,16 +409,18 @@ namespace zen::test
 			struct Field { const char* name; float* value; };
 			float msOctaves{ static_cast<float>(clouds.settings.msOctaves) };
 			float patternRepeat{ static_cast<float>(clouds.weather.patternRepeat) };
+			float stepCountZenith{ static_cast<float>(clouds.settings.stepCountZenith) };
+			float stepCountHorizon{ static_cast<float>(clouds.settings.stepCountHorizon) };
 			const Field fields[]{
 				{ "coverageBias", &clouds.weather.coverageBias }, { "coverageScale", &clouds.weather.coverageScale },
 				{ "typeBias", &clouds.weather.typeBias }, { "bottomTypeBias", &clouds.weather.bottomTypeBias },
 				{ "minHeight01", &clouds.weather.minHeight01 }, { "maxHeight01", &clouds.weather.maxHeight01 },
 				{ "heightVariation", &clouds.weather.heightVariation }, { "cirrusCoverage", &clouds.weather.cirrusCoverage },
-				{ "noiseScale", &clouds.settings.noiseScale }, { "billowyScale", &clouds.settings.billowyScale },
+				{ "noiseScale", &clouds.settings.noiseScale }, { "detailNoiseScale", &clouds.settings.detailNoiseScale }, { "billowyScale", &clouds.settings.billowyScale },
 				{ "extinction", &clouds.settings.extinction }, { "phaseForwardG", &clouds.settings.phaseForwardG },
 				{ "phaseBackwardG", &clouds.settings.phaseBackwardG }, { "phaseLobeMix", &clouds.settings.phaseLobeMix },
 				{ "ambientStrength", &clouds.settings.ambientStrength }, { "ambientOcclusionScale", &clouds.settings.ambientOcclusionScale },
-				{ "lightEnergyScale", &clouds.settings.lightEnergyScale }, { "msOctaves", &msOctaves }, { "patternRepeat", &patternRepeat }, { "windSkewKm", &clouds.settings.windSkewKm },
+				{ "lightEnergyScale", &clouds.settings.lightEnergyScale }, { "msOctaves", &msOctaves }, { "patternRepeat", &patternRepeat }, { "stepCountZenith", &stepCountZenith }, { "stepCountHorizon", &stepCountHorizon }, { "windSkewKm", &clouds.settings.windSkewKm },
 				{ "windRiseRatio", &clouds.settings.windRiseRatio }, { "precipitation", &clouds.weather.precipitation },
 				{ "msAttenuation", &clouds.settings.msAttenuation }, { "msContribution", &clouds.settings.msContribution },
 				{ "rainAbsorption", &clouds.settings.rainAbsorption }, { "mipDistanceScale", &clouds.settings.mipDistanceScale },
@@ -426,9 +428,9 @@ namespace zen::test
 				{ "layerMaxKm", &clouds.settings.layerMaxKm }, { "ndfExtentKm", &clouds.settings.ndfExtentKm },
 				{ "farFilterStrength", &clouds.settings.farFilterStrength }, { "maxMarchKm", &clouds.settings.maxMarchKm },
 				{ "msDepthPower", &clouds.settings.msDepthPower }, { "msHeightPower", &clouds.settings.msHeightPower },
-				{ "lightMarchKm", &clouds.settings.lightMarchKm }, { "groundAlbedo", &clouds.settings.groundAlbedo }, { "temporalBlend", &clouds.settings.temporalBlend }, { "windSpeedMps", &clouds.weather.windSpeedMps },
+				{ "lightMarchKm", &clouds.settings.lightMarchKm }, { "hhfDistanceKm", &clouds.settings.hhfDistanceKm }, { "groundAlbedo", &clouds.settings.groundAlbedo }, { "temporalBlend", &clouds.settings.temporalBlend }, { "windSpeedMps", &clouds.weather.windSpeedMps },
 			};
-			const std::string set{ OptionOr(L"--cloud-ab-set", "") };
+			const std::string set{ OptionOr(u8"cloud-ab-set", "") };
 			begin = 0;
 			while (begin < set.size())
 			{
@@ -449,16 +451,18 @@ namespace zen::test
 			}
 			clouds.settings.msOctaves = static_cast<uint32_t>(msOctaves);
 			clouds.weather.patternRepeat = static_cast<uint32_t>(patternRepeat);
+			clouds.settings.stepCountZenith = static_cast<uint32_t>(stepCountZenith);
+			clouds.settings.stepCountHorizon = static_cast<uint32_t>(stepCountHorizon);
 		}
-		const float yawRad{ Math::DegreesToRadians(std::strtof(OptionOr(L"--cloud-ab-yaw", "0").c_str(), nullptr)) };
+		const float yawRad{ Math::DegreesToRadians(std::strtof(OptionOr(u8"cloud-ab-yaw", "0").c_str(), nullptr)) };
 		// 既定 64(4x4 更新で各画素を 4 回担当)。解像度の違う設定を比べるときは、担当回数が揃うフレーム数にする。
-		const uint32_t convergeFrames{ (std::max)(static_cast<uint32_t>(std::strtoul(OptionOr(L"--cloud-ab-frames", "64").c_str(), nullptr, 10)), 1u) };
+		const uint32_t convergeFrames{ (std::max)(static_cast<uint32_t>(std::strtoul(OptionOr(u8"cloud-ab-frames", "64").c_str(), nullptr, 10)), 1u) };
 		// 露出は Manual に固定する(view へ PostProcessSnapshot を渡す)。r.AutoExposure 0 は結線層の解決(ResolvePostProcess)を
 		// 通るときだけ効き、このテストは通らないので、渡さないと自動露出のまま撮ることになる(構成ごとに露出が動き、
 		// 明るさ・色の数値を比べられない。2026-11-22 まで実際にそうなっていた)。
 		PostProcessSnapshot postProcess{};
 		{
-			const float compensationEv{ std::strtof(OptionOr(L"--cloud-ab-ev", "0").c_str(), nullptr) };
+			const float compensationEv{ std::strtof(OptionOr(u8"cloud-ab-ev", "0").c_str(), nullptr) };
 			ASSERT_TRUE(postProcess.Edit<ExposureParams>([compensationEv](ExposureParams& exposure)
 			{
 				exposure.mode = ExposureMode::Manual;
@@ -466,36 +470,119 @@ namespace zen::test
 			}));
 		}
 		// 1 フレームあたりのカメラの回転(度)。0 = 静止。撮るのは回っている最中の最後のフレーム。
-		const float yawRateRad{ Math::DegreesToRadians(std::strtof(OptionOr(L"--cloud-ab-yawrate", "0").c_str(), nullptr)) };
+		const float yawRateRad{ Math::DegreesToRadians(std::strtof(OptionOr(u8"cloud-ab-yawrate", "0").c_str(), nullptr)) };
 		// 1 フレームで進める時間(秒)。0 = 時刻固定。風と NDF の進化で雲が動くときの残像を見る。
-		const float frameDtSeconds{ std::strtof(OptionOr(L"--cloud-ab-dt", "0").c_str(), nullptr) };
-		const float pitchRad{ Math::DegreesToRadians(std::strtof(OptionOr(L"--cloud-ab-pitch", "0").c_str(), nullptr)) };
+		const float frameDtSeconds{ std::strtof(OptionOr(u8"cloud-ab-dt", "0").c_str(), nullptr) };
+		const float pitchRad{ Math::DegreesToRadians(std::strtof(OptionOr(u8"cloud-ab-pitch", "0").c_str(), nullptr)) };
+		// 縦の視野角(度)。既定 60。資料の絵と雲の見かけの大きさを合わせるときに変える。
+		const std::string fovOption{ OptionOr(u8"cloud-ab-fov", "60") };
+		char* fovEnd{ nullptr };
+		const float fovYDeg{ std::strtof(fovOption.c_str(), &fovEnd) };
+		ASSERT_TRUE(fovEnd != fovOption.c_str() && *fovEnd == '\0' && fovYDeg > 1.0f && fovYDeg < 179.0f) << "--cloud-ab-fov: 1〜179 の数値で渡す: " << fovOption;
+		const float fovYRad{ Math::DegreesToRadians(fovYDeg) };
 		scene.GetVolumetricCloudsFeature().SetParameters(clouds);
 		rhi::TextureHandle influenceA{};
 		rhi::TextureHandle influenceB{};
-		const std::string influenceMode{ OptionOr(L"--cloud-ab-influence", "") };
+		const std::string influenceMode{ OptionOr(u8"cloud-ab-influence", "") };
 		if (influenceMode == "p35" || influenceMode == "p35mass")
 		{
 			std::vector<uint8_t> texelsA{};
 			std::vector<uint8_t> texelsB{};
 			// Top Type は 2022 p23〜25 の発表者ノートの値(積雲 ≈ 0.40 / 層積雲 ≈ 0.35 / 層雲 ≈ 0.10)を既定と比較の基準にする。
 			BuildP35Influence(texelsA, texelsB,
-				std::strtof(OptionOr(L"--cloud-ab-influence-toptype", "0.40").c_str(), nullptr),
-				std::strtof(OptionOr(L"--cloud-ab-influence-bottomtype", "0.25").c_str(), nullptr), influenceMode == "p35mass");
+				std::strtof(OptionOr(u8"cloud-ab-influence-toptype", "0.40").c_str(), nullptr),
+				std::strtof(OptionOr(u8"cloud-ab-influence-bottomtype", "0.25").c_str(), nullptr), influenceMode == "p35mass");
 			influenceA = CreateInfluenceTexture(system.GetDevice(), u8"CloudAbInfluenceA", texelsA);
 			influenceB = CreateInfluenceTexture(system.GetDevice(), u8"CloudAbInfluenceB", texelsB);
 			scene.GetVolumetricCloudsFeature().SetInfluenceNdf(CloudInfluenceNdf{
 				.srvA = system.GetDevice().GetSrvIndex(influenceA), .srvB = system.GetDevice().GetSrvIndex(influenceB), .strength = 1.0f });
 		}
+		// 手元の地図をそのまま読ませる: 512×512 の RGBA8 の生データ(R = 被覆、G = 被覆、B = 種類、A = 雲底)。NDF の 1 タイル全体に貼り、生成した地図を全域で置き換える。
+		// 資料の画像から作った地図で式の外の差(地図の中身)を切り分けるための入口。地図のファイルはリポジトリに置かない。
+		const std::string influenceFile{ OptionOr(u8"cloud-ab-influence-file", "") };
+		if (!influenceFile.empty())
+		{
+			const size_t byteCount{ static_cast<size_t>(kInfluenceSize) * kInfluenceSize * 4 };
+			std::vector<uint8_t> texelsA(byteCount, 0);
+			std::ifstream file{ influenceFile, std::ios::binary };
+			file.read(reinterpret_cast<char*>(texelsA.data()), static_cast<std::streamsize>(byteCount));
+			ASSERT_EQ(static_cast<size_t>(file.gcount()), byteCount) << "--cloud-ab-influence-file: 512x512 RGBA8 の生データが読めない: " << influenceFile;
+			std::vector<uint8_t> texelsB(byteCount, 0);
+			for (size_t i{ 3 }; i < byteCount; i += 4) { texelsB[i] = 255; } // マスク 1 = 全域を置き換える
+			// --cloud-ab-influence-file-b=<path>: B 側(R = 雲頂の高さ、A = マスク)も生データで渡す。Forbidden West の式は雲頂の高さを B から読むので、
+			// 同じ地図を両方の式で撮るときに要る(無いと雲頂の高さ 0 = 雲が出ない)。
+			const std::string influenceFileB{ OptionOr(u8"cloud-ab-influence-file-b", "") };
+			if (!influenceFileB.empty())
+			{
+				std::ifstream fileB{ influenceFileB, std::ios::binary };
+				fileB.read(reinterpret_cast<char*>(texelsB.data()), static_cast<std::streamsize>(byteCount));
+				ASSERT_EQ(static_cast<size_t>(fileB.gcount()), byteCount) << "--cloud-ab-influence-file-b: 512x512 RGBA8 の生データが読めない: " << influenceFileB;
+			}
+			influenceA = CreateInfluenceTexture(system.GetDevice(), u8"CloudAbInfluenceA", texelsA);
+			influenceB = CreateInfluenceTexture(system.GetDevice(), u8"CloudAbInfluenceB", texelsB);
+			scene.GetVolumetricCloudsFeature().SetInfluenceNdf(CloudInfluenceNdf{
+				.srvA = system.GetDevice().GetSrvIndex(influenceA), .srvB = system.GetDevice().GetSrvIndex(influenceB), .strength = 1.0f });
+		}
+		// 低周波の 3D ノイズを手元のファイルで置き換える: 128^3 の RGBA8 を mip 0〜4(128 / 64 / 32 / 16 / 8)の順に、各 mip は z → y → x の並びで詰めた生データ。
+		// 生成器の実出力などを入れて、ノイズの中身の差だけを絵で見るための入口。ファイルはリポジトリに置かない。
+		rhi::TextureHandle noiseOverride{};
+		const std::string noiseFile{ OptionOr(u8"cloud-ab-noise-file", "") };
+		if (!noiseFile.empty())
+		{
+			constexpr uint32_t kNoiseSize{ 128 };
+			constexpr uint32_t kNoiseMips{ 5 };
+			rhi::Device& noiseDevice{ system.GetDevice() };
+			rhi::TextureCreateDesc desc{};
+			desc.width = kNoiseSize;
+			desc.height = kNoiseSize;
+			desc.depthOrArraySize = static_cast<uint16_t>(kNoiseSize);
+			desc.dimension = rhi::TextureDimension::Texture3D;
+			desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
+			desc.numMipLevels = static_cast<uint8_t>(kNoiseMips);
+			desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDestination;
+			desc.debugName = u8"CloudAbNoiseOverride";
+			noiseOverride = noiseDevice.CreateTexture(desc);
+			std::ifstream file{ noiseFile, std::ios::binary };
+			rhi::CommandContext* context{ noiseDevice.AcquireContext(rhi::CommandQueueType::Graphics) };
+			context->TextureLayoutBarrier({ .texture = noiseOverride, .before = rhi::PipelineAccess::Undefined, .after = rhi::PipelineAccess::CopyDst });
+			std::vector<rhi::BufferHandle> stagings{};
+			for (uint32_t mip{ 0 }; mip < kNoiseMips; ++mip)
+			{
+				const uint32_t size{ kNoiseSize >> mip };
+				const size_t byteCount{ static_cast<size_t>(size) * size * size * 4 };
+				std::vector<uint8_t> texels(byteCount, 0);
+				file.read(reinterpret_cast<char*>(texels.data()), static_cast<std::streamsize>(byteCount));
+				ASSERT_EQ(static_cast<size_t>(file.gcount()), byteCount) << "--cloud-ab-noise-file: mip " << mip << " が読めない: " << noiseFile;
+				const rhi::TextureUploadLayout layout{ noiseDevice.GetTextureUploadLayout(noiseOverride, mip) };
+				const rhi::BufferHandle staging{ noiseDevice.CreateBuffer({ .sizeInBytes = layout.totalBytes,
+					.usage = rhi::BufferUsage::CopySrc, .memory = rhi::MemoryAccess::Upload, .debugName = u8"CloudAbNoiseStaging" }) };
+				uint8_t* mapped{ static_cast<uint8_t*>(noiseDevice.GetMappedAddress(staging)) };
+				for (uint32_t z{ 0 }; z < size; ++z)
+				{
+					for (uint32_t y{ 0 }; y < size; ++y)
+					{
+						std::memcpy(mapped + static_cast<size_t>(z) * layout.depthPitchInBytes + static_cast<size_t>(y) * layout.rowPitchInBytes,
+							texels.data() + (static_cast<size_t>(z) * size + y) * size * 4, static_cast<size_t>(size) * 4);
+					}
+				}
+				context->CopyBufferToTexture(noiseOverride, mip, 0, staging, 0);
+				stagings.push_back(staging);
+			}
+			context->TextureLayoutBarrier({ .texture = noiseOverride, .before = rhi::PipelineAccess::CopyDst, .after = rhi::PipelineAccess::SrvPixel });
+			rhi::CommandContext* contexts[]{ context };
+			noiseDevice.WaitCpu(noiseDevice.GetQueue(rhi::CommandQueueType::Graphics).Submit(contexts));
+			for (const rhi::BufferHandle staging : stagings) { noiseDevice.DestroyBuffer(staging); }
+			scene.GetVolumetricCloudsFeature().SetBaseNoiseOverride(noiseDevice.GetSrvIndex(noiseOverride));
+		}
 		// 大気の霞(Mie の散乱・消散)の倍率と、霞の層の厚さ(km)。既定 = 大気の既定値のまま。遠景の雲が空へ溶ける度合いを見る。
 		SkyAtmosphereParams atmosphere{};
-		const float mieScale{ std::strtof(OptionOr(L"--cloud-ab-mie", "1").c_str(), nullptr) };
+		const float mieScale{ std::strtof(OptionOr(u8"cloud-ab-mie", "1").c_str(), nullptr) };
 		for (uint32_t i = 0; i < 3; ++i)
 		{
 			atmosphere.mieScattering[i] *= mieScale;
 			atmosphere.mieExtinction[i] *= mieScale;
 		}
-		atmosphere.mieScaleHeightKm = std::strtof(OptionOr(L"--cloud-ab-mie-height", "1.2").c_str(), nullptr);
+		atmosphere.mieScaleHeightKm = std::strtof(OptionOr(u8"cloud-ab-mie-height", "1.2").c_str(), nullptr);
 		scene.GetSkyAtmosphereFeature().SetParameters(atmosphere);
 
 		const rhi::BufferHandle readback{ system.GetDevice().CreateBuffer({
@@ -507,16 +594,34 @@ namespace zen::test
 			const char* name;
 			Vector3f direction;
 		};
-		const SunCase cases[]{
+		SunCase cases[]{
 			{ "sunhigh", Vector3f{ 0.20f, -0.96f, 0.20f } },
 			{ "sunlow", Vector3f{ 0.30f, -0.06f, 0.95f } },
 			{ "sunmid", Vector3f{ 0.50f, -0.36f, 0.79f } }, // 仰角 約 21 度。FW p57 のような、日の当たる面が暖色・陰が青い午後の光
 			{ "sunfront", Vector3f{ -0.30f, -0.77f, -0.56f } }, // 太陽がカメラの前方上(仰角 50 度)。逆光ぎみで縁の明るさと芯の暗さを見る
 		};
+		// --cloud-ab-sun=x,y,z: 光の進む向き(太陽から地面へ。y が負)。指定すると 4 つ目の光を置き換え、出力名は suncustom になる。
+		// 資料の絵と太陽の画面内の位置・仰角を合わせるときに使う。
+		const std::string sunOption{ OptionOr(u8"cloud-ab-sun", "") };
+		if (!sunOption.empty())
+		{
+			char* cursor{ nullptr };
+			const float sunX{ std::strtof(sunOption.c_str(), &cursor) };
+			ASSERT_TRUE(cursor != sunOption.c_str() && *cursor == ',') << "--cloud-ab-sun: x,y,z の形で渡す: " << sunOption;
+			const char* const yBegin{ cursor + 1 };
+			const float sunY{ std::strtof(yBegin, &cursor) };
+			ASSERT_TRUE(cursor != yBegin && *cursor == ',') << "--cloud-ab-sun: x,y,z の形で渡す: " << sunOption;
+			const char* const zBegin{ cursor + 1 };
+			const float sunZ{ std::strtof(zBegin, &cursor) };
+			ASSERT_TRUE(cursor != zBegin && *cursor == '\0') << "--cloud-ab-sun: x,y,z の形で渡す: " << sunOption;
+			ASSERT_TRUE(std::isfinite(sunX) && std::isfinite(sunY) && std::isfinite(sunZ)) << "--cloud-ab-sun: 有限の数値で渡す: " << sunOption;
+			ASSERT_LT(sunY, 0.0f) << "--cloud-ab-sun: y は負(光は下向き): " << sunOption;
+			cases[3] = SunCase{ "suncustom", Vector3f{ sunX, sunY, sunZ } };
+		}
 
 		// カメラの高さ(ワールド単位 = m)。雲層の上から真下(--cloud-ab-pitch=-90)を見れば、雲の分布を地図として撮れる。
-		const Vector3f cameraWs{ std::strtof(OptionOr(L"--cloud-ab-x", "0").c_str(), nullptr), std::strtof(OptionOr(L"--cloud-ab-height", "2").c_str(), nullptr),
-			std::strtof(OptionOr(L"--cloud-ab-z", "-2").c_str(), nullptr) };
+		const Vector3f cameraWs{ std::strtof(OptionOr(u8"cloud-ab-x", "0").c_str(), nullptr), std::strtof(OptionOr(u8"cloud-ab-height", "2").c_str(), nullptr),
+			std::strtof(OptionOr(u8"cloud-ab-z", "-2").c_str(), nullptr) };
 		uint64_t frameCounter{ 0 };
 		for (const SunCase& sunCase : cases)
 		{
@@ -544,7 +649,7 @@ namespace zen::test
 				RenderView view{};
 				view.SetDimensions(kWidth, kHeight);
 				view.SetViewTransforms(cameraToWorld.InverseFast(), Matrix44f::PerspectiveInfiniteReverseRh(
-					1.0471976f, static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f));
+					fovYRad, static_cast<float>(kWidth) / static_cast<float>(kHeight), 0.1f));
 				view.SetViewId(1);
 				view.SetPostProcess(&postProcess);
 				view.SetNearPlane(0.1f);
@@ -555,8 +660,8 @@ namespace zen::test
 				view.SetFrameIndex(frame);
 
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = cameraWs;
 				// カメラを回す撮影(--cloud-ab-yawrate)では前フレームの行列を渡す(再投影と残像を見る)。
 				if (i == 0 || yawRateRad == 0.0f)
@@ -628,5 +733,6 @@ namespace zen::test
 		system.GetDevice().DestroyBuffer(readback);
 		if (influenceA.IsValid()) { system.GetDevice().DestroyTexture(influenceA); }
 		if (influenceB.IsValid()) { system.GetDevice().DestroyTexture(influenceB); }
+		if (noiseOverride.IsValid()) { system.GetDevice().DestroyTexture(noiseOverride); }
 	}
 }

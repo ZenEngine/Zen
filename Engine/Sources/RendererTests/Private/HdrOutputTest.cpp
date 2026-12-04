@@ -376,7 +376,7 @@ namespace zen::test
 			}
 			std::printf("[TonemapHdr] r.Tonemap %d vs CPU reference: worst |diff| = %.5f\n", tonemapOperator, worst);
 		}
-		(void)console.Execute(u8"r.Tonemap 2");
+		(void)console.Execute(u8"r.Tonemap 0"); // 既定(設定に従う)へ戻す
 		_device->DestroyTexture(hdr);
 	}
 
@@ -625,7 +625,7 @@ namespace zen::test
 				view.SetDimensions(kWidth, kHeight);
 				view.SetOutputDimensions(kWidth, kHeight);
 				view.SetViewTransforms(cameraToWorld.InverseFast(), viewToClip);
-				view.SetUnjitteredViewProj(view.ViewProj());
+				view.SetUnjitteredViewProj(view.GetViewProj());
 				view.SetViewId(kViewportId);
 				view.SetNearPlane(0.1f);
 				RenderViewSettings viewSettings{};
@@ -642,8 +642,8 @@ namespace zen::test
 
 				using PerViewConstants = generated::targets::windows_dx12::gViewParamsCB;
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = Vector3f{ 0.0f, 2.0f, -2.0f };
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;

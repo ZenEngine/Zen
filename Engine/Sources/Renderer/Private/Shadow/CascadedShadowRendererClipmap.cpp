@@ -100,11 +100,11 @@ namespace zen
 		frame.scene = meshlet != nullptr ? meshlet->scene : nullptr;
 		frame.materials = inputs.materials;
 		frame.collections = inputs.collections;
-		frame.cameraPosition = mainView.CameraPosition();
+		frame.cameraPosition = mainView.GetCameraPosition();
 		frame.lightDirection = lightDirection;
 		frame.settings.resolution = _settings.resolution;
 		frame.settings.distance = _settings.distance;
-		frame.frameIndex = mainView.FrameIndex();
+		frame.frameIndex = mainView.GetFrameIndex();
 		frame.shapeHash = shape.value;
 		frame.cacheEnabled = inputs.mode >= 2;
 		frame.forceRebuild = inputs.forceRebuild;
@@ -128,7 +128,7 @@ namespace zen
 		_lastClipmapStats.useCache = plan.useCache;
 		output.clipmap = true;
 		output.count = ShadowOutput::kCascadeCount;
-		output.nearPlane = mainView.NearPlane();
+		output.nearPlane = mainView.GetNearPlane();
 		for (uint32_t level{ 0 }; level < ShadowOutput::kCascadeCount; ++level)
 		{
 			output.cascades[level].viewProj = layout.levels[level].viewProj;

@@ -42,7 +42,7 @@ namespace zen
 		// マテリアルのヒット面の焼き(次の PrepareScene)が Time を読むなら、この view の時刻で焼く(RtSurfaceBake.md §3.3)。
 		if (frame.scene != nullptr)
 		{
-			frame.scene->GetRayTracingScene().SetSurfaceBakeTime(frame.view.TimeSeconds());
+			frame.scene->GetRayTracingScene().SetSurfaceBakeTime(frame.view.GetTimeSeconds());
 		}
 		frame.blackboard.Create<FrameProbeVolume>().volume = frame.scene != nullptr ? &frame.scene->GetGiProbeVolume() : nullptr;
 	}

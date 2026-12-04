@@ -80,7 +80,7 @@ namespace zen
 
 		// ---- プローブ格子のデバッグ球(viewport.giprobes): 焼かれた SH がそのまま見える。 ----
 		// HDR ラスタなので TAA より前(TAA/Bloom 出力は RTV 無し)。遮蔽は深度 SRV の手動比較。
-		if (view.Settings().showGiProbes)
+		if (view.GetSettings().showGiProbes)
 		{
 			if (!pathTracerActive && probeVolume != nullptr && _device.SupportsRayTracing())
 			{
@@ -115,10 +115,10 @@ namespace zen
 		if (!pathTracerActive && lightingSpheresMode != 0 && scene != nullptr && skyLightReady)
 		{
 			// カメラ基底(RH: forward=-Z)。
-			const Vector3f camPos{ view.CameraPosition() };
-			const Vector3f camRight{ view.CameraRight() };
-			const Vector3f camUp{ view.CameraUp() };
-			const Vector3f camForward{ view.CameraForward() };
+			const Vector3f camPos{ view.GetCameraPosition() };
+			const Vector3f camRight{ view.GetCameraRight() };
+			const Vector3f camUp{ view.GetCameraUp() };
+			const Vector3f camForward{ view.GetCameraForward() };
 
 			// 球 1 個の記述(ワールド中心 + シェーディング種別)。execute ラムダ捕捉のため trivially-destructible に保つ
 			// (RenderGraph の制約)ので std::array 固定長で運ぶ。
@@ -172,7 +172,7 @@ namespace zen
 				{
 					passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 				},
-				[device = &_device, pipeline = _debugLightingSpheresPipeline, viewConstantsVa = view.ViewConstants(),
+				[device = &_device, pipeline = _debugLightingSpheresPipeline, viewConstantsVa = view.GetViewConstants(),
 					spheres, count, irradianceShSrv, prefEnvSrv, brdfLutSrv, mipCount](
 					const RenderGraphRegistry&, const SpheresPassData&, rhi::CommandContext& commandContext)
 				{

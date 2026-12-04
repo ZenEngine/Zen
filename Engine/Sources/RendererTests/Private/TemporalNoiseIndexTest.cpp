@@ -33,8 +33,8 @@ namespace zen::test
 	TEST(TemporalNoiseIndex, RenderViewAccumulationFlagDefaultsToFalse)
 	{
 		RenderView view{};
-		EXPECT_FALSE(view.TemporalAccumulationActive()) << "ジッタ注入側が明示的に立てるまで false";
+		EXPECT_FALSE(view.IsTemporalAccumulationActive()) << "ジッタ注入側が明示的に立てるまで false";
 		view.SetTemporalAccumulationActive(true);
-		EXPECT_TRUE(view.TemporalAccumulationActive());
+		EXPECT_TRUE(view.IsTemporalAccumulationActive());
 	}
 }

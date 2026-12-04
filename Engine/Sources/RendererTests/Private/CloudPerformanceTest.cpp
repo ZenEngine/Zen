@@ -145,8 +145,8 @@ namespace zen::test
 				view.SetFrameIndex(frame);
 
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = _cameraWs;
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;
@@ -286,6 +286,14 @@ namespace zen::test
 			Scenario{ "sunGrid=0 sun=low",  u8"r.VolumetricClouds.SunGrid 0", sunLow },
 		});
 		(void)console.Execute(u8"r.VolumetricClouds.SunGrid 1");
+		// 雲の中の歩幅を 2023 年の式にしたときの費用(StepModel 1。既定は 0)。
+		RunScenarios(harness, console, {
+			Scenario{ "stepModel=0 sun=high", u8"r.VolumetricClouds.StepModel 0", sunHigh },
+			Scenario{ "stepModel=1 sun=high", u8"r.VolumetricClouds.StepModel 1", sunHigh },
+			Scenario{ "stepModel=0 sun=low",  u8"r.VolumetricClouds.StepModel 0", sunLow },
+			Scenario{ "stepModel=1 sun=low",  u8"r.VolumetricClouds.StepModel 1", sunLow },
+		});
+		(void)console.Execute(u8"r.VolumetricClouds.StepModel 0");
 	}
 
 	// 設定変更で完成グリッドを捨てた直後の推移。既定 2 スライス/フレームなら 32 スライス = 16 フレームで復帰する。

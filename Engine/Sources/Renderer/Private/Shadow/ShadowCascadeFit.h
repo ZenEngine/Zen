@@ -57,7 +57,7 @@ namespace zen
 
 	/**
 	* RenderView からカメラ基底・near・tanHalf(透視)または半幅/半高/near/far(正射影 = m[11]==0)を
-	* 取り出して CascadeFitParams を作る。near は RenderView::NearPlane() を使う(行列からの近平面逆算に
+	* 取り出して CascadeFitParams を作る。near は RenderView::GetNearPlane() を使う(行列からの近平面逆算に
 	* 頼らない)。射影/ライトが不正なら false。
 	*/
 	[[nodiscard]] bool BuildCascadeFitParams(const RenderView& mainView, const Vector3f& lightDirection,

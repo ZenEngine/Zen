@@ -191,9 +191,9 @@ namespace zen
 		{
 			return;
 		}
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
-		const uint64_t frameIndex{ view.FrameIndex() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
+		const uint64_t frameIndex{ view.GetFrameIndex() };
 		SdsmViewState& state{ GetOrCreateSdsmState() };
 		state.slotFrameStamp[frameIndex % rhi::MaxFramesInFlight] = frameIndex + 1;
 
@@ -375,7 +375,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.buffer = builder.ReadWrite(minMax, rhi::PipelineAccess::UavCompute);
 			},
-			[device = &_device, pipeline = _reducePipeline, width = mainView.Width(), height = mainView.Height()](
+			[device = &_device, pipeline = _reducePipeline, width = mainView.GetWidth(), height = mainView.GetHeight()](
 				const RenderGraphRegistry& registry, const ReducePassData& passData, rhi::CommandContext& commandContext)
 			{
 				shadowgen::gDepthReduceCB constants{};
@@ -589,7 +589,7 @@ namespace zen
 		{
 			float visibleMin{ 0.0f };
 			float visibleMax{ 0.0f };
-			if (TryReadVisibleRange(mainView.FrameIndex(), fitParams, visibleMin, visibleMax))
+			if (TryReadVisibleRange(mainView.GetFrameIndex(), fitParams, visibleMin, visibleMax))
 			{
 				// ヒステリシス: 拡大(min 減少 / max 増加)は即時(影の欠けは許容しない)、縮小は
 				// 10%/frame に制限。カーテン通過などで視界が急変してもカスケードが 1 フレームで跳ばない。
@@ -869,7 +869,7 @@ namespace zen
 			hzbDesc.format = rhi::TextureFormat::R32_Float;
 			hzbDesc.numMipLevels = static_cast<uint8_t>(state.hzbLevels);
 			hzbDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-			state.hzb = history.Import(graph, hzbDesc, mainView.HistoryKey());
+			state.hzb = history.Import(graph, hzbDesc, mainView.GetHistoryKey());
 			state.prevState = &_prevCascadeStates[cascade];
 			if (state.hzb.valid && state.prevState->valid)
 			{

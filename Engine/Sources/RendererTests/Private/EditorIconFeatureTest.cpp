@@ -77,9 +77,9 @@ namespace zen::test
 			{
 				RenderView view{ makeView(true) };
 				icons.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::EditorIcon), 2u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 1u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::SelectionMask), 1u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::EditorIcon), 2u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::Picking), 1u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::SelectionMask), 1u);
 
 				// Picking/SelectionMask の packet は専用 PSO を運ぶ(パス側 set-once の上書き規約)。
 				EXPECT_TRUE(view.GetDrawList(DrawListTags::Picking)[0].state.pipeline.IsValid());
@@ -90,9 +90,9 @@ namespace zen::test
 			{
 				RenderView view{ makeView(false) };
 				icons.CollectDrawPackets(view);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::EditorIcon), 0u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::Picking), 0u);
-				EXPECT_EQ(view.GetDrawPacketCount(DrawListTags::SelectionMask), 0u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::EditorIcon), 0u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::Picking), 0u);
+				EXPECT_EQ(view.NumDrawPackets(DrawListTags::SelectionMask), 0u);
 			}
 
 			// 解放は冪等(選択カウントも戻る)。

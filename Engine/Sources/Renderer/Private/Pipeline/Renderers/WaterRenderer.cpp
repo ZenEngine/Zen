@@ -95,7 +95,7 @@ namespace zen
 			// 定数確定(このあとの AddPasses のヘッダ upload)後も有効。コピーの内容は
 			// AddTranslucentPass 直前の CS が同フレーム内で書く。
 			{
-				EnsureOceanSceneCopy(ctx.state.oceanSceneCopy, view.Width(), view.Height());
+				EnsureOceanSceneCopy(ctx.state.oceanSceneCopy, view.GetWidth(), view.GetHeight());
 				WaterForwardInputs inputs{};
 				inputs.sceneColorCopySrv = ctx.state.oceanSceneCopy.colorSrv;
 				inputs.sceneDepthCopySrv = ctx.state.oceanSceneCopy.depthSrv;
@@ -107,11 +107,11 @@ namespace zen
 				inputs.prefilteredEnvSrv = skyReady ? sky.PrefilteredCubemapSrv() : rhi::InvalidBindlessIndex;
 				inputs.envBrdfLutSrv = skyReady ? sky.EnvBrdfLutSrv() : rhi::InvalidBindlessIndex;
 				inputs.prefilteredMipCount = SkyLightFeature::kPrefilteredMipCount;
-				inputs.cameraNear = view.NearPlane();
+				inputs.cameraNear = view.GetNearPlane();
 				// 正射影(エディタ軸ペイン)は SV_Position.z が線形 reverse-Z = near/depth では復元できない。
 				// OrthographicReverseRh: m[10] = 1/(far-near), m[14] = far/(far-near)(ShadowCascadeFit と同式)。
 				{
-					const Matrix44f& p{ view.ViewToClip() };
+					const Matrix44f& p{ view.GetViewToClip() };
 					const float invRange{ p.GetColumn(2).GetZ() };
 					if (view.IsOrthographic() && invRange != 0.0f)
 					{
@@ -143,16 +143,16 @@ namespace zen
 			// cut → 頂点生成の対が同じグラフ内で保たれる)。判定は GridPass と同じ m[11]==0。
 			if (!view.IsOrthographic())
 			{
-				ocean.SetCameraHint(view.CameraPosition());
+				ocean.SetCameraHint(view.GetCameraPosition());
 				// メッシュの画面密度: 高さ/2 × m11(= 1/tan(fovY/2))= 1 rad あたりではなく「tan 1 あたりの px」。内部解像度で測る。
-				ocean.SetScreenDensity(0.5f * static_cast<float>(view.Height()) * view.ProjectionScaleY(),
+				ocean.SetScreenDensity(0.5f * static_cast<float>(view.GetHeight()) * view.GetProjectionScaleY(),
 					GCVarOceanMeshPixelsPerQuad.Get());
 			}
 			// 頂点生成の視錐台カリング(全 view の union。正射影ペインも登録 = そのペインに映るノードは生成される)。
-			ocean.AddViewFrustum(view.FrameIndex(), Frustum::FromViewProjection<DepthConvention::Reversed>(view.ViewProj()));
+			ocean.AddViewFrustum(view.GetFrameIndex(), Frustum::FromViewProjection<DepthConvention::Reversed>(view.GetViewProj()));
 			ocean.SetQuality(static_cast<uint32_t>(std::clamp(GCVarOceanQuality.Get(), 0, 2)));
-			ocean.UpdateLod(view.FrameIndex());
-			ocean.AddPasses(graph, view.FrameIndex(), view.TimeSecondsPrecise());
+			ocean.UpdateLod(view.GetFrameIndex());
+			ocean.AddPasses(graph, view.GetFrameIndex(), view.GetTimeSecondsPrecise());
 		}
 	}
 
@@ -230,8 +230,8 @@ namespace zen
 
 		RenderGraph& graph{ ctx.graph };
 		// ---- 水面 SSR の Hi-Z(不透明深度。水パスが深度を書く前に積む = 水面を含まない)。SsrPass と同じ Max 縮小 ----
-		const uint32_t viewWidth{ ctx.view.Width() };
-		const uint32_t viewHeight{ ctx.view.Height() };
+		const uint32_t viewWidth{ ctx.view.GetWidth() };
+		const uint32_t viewHeight{ ctx.view.GetHeight() };
 		const uint32_t hzbWidth{ HzbPass::HalfDimension(viewWidth) };
 		const uint32_t hzbHeight{ HzbPass::HalfDimension(viewHeight) };
 		const uint16_t hzbMips{ HzbPass::ComputeLevelCount(viewWidth, viewHeight) };

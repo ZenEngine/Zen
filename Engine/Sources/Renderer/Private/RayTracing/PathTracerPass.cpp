@@ -42,8 +42,8 @@ namespace zen
 	RGTextureHandle PathTracerPass::AddPass(RenderGraph& graph, const PathTracerInputs& inputs, RenderView& view,
 		const PathTracerSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		AccumulationState& state{ _viewState }; // パイプライン = 1 viewport 専属なので単一
 
@@ -52,7 +52,7 @@ namespace zen
 		// RT シーンの面が暫定のフレーム(未焼き・焼き直し待ち)と、暫定の結果が入った蓄積もやり直す(暫定が明けた最初のフレームから
 		// 0 で数え直す = 面が焼けた後の結果だけを平均する)。待ちの上限を超えて蓄積を始めた後に焼き上がったときも、表が変わった
 		// フレーム(surfaceSettleSerial が進んだ)でやり直す(Docs/Design/RayTracing.md §1.1)。
-		const Matrix44f& viewProj{ view.ViewProj() };
+		const Matrix44f& viewProj{ view.GetViewProj() };
 		if (!state.hasLast || std::memcmp(&viewProj, &state.lastViewProj, sizeof(Matrix44f)) != 0
 			|| inputs.provisionalScene || state.provisional || inputs.surfaceSettleSerial != state.surfaceSettleSerial)
 		{
@@ -69,7 +69,7 @@ namespace zen
 		accumDesc.height = height;
 		accumDesc.format = rhi::TextureFormat::R32G32B32A32_Float; // 蓄積は 32F(数千サンプルの平均でも劣化しない)
 		accumDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles handles{ state.accumulation.Import(graph, accumDesc, view.HistoryKey()) };
+		const HistoryTextureHandles handles{ state.accumulation.Import(graph, accumDesc, view.GetHistoryKey()) };
 		if (!handles.valid)
 		{
 			state.sampleCount = 0; // リサイズ等で履歴が落ちた(Invalidate 済みでも冪等)
@@ -95,7 +95,7 @@ namespace zen
 					(void)DeclareMaterialBufferRead(builder, inputs.materials->GraphRef(graph));
 				}
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.GetViewConstants(),
 				inputs, historyValid = handles.valid, sampleIndex = state.sampleCount,
 				settings, width, height](
 				const RenderGraphRegistry& registry, const PathTracerPassData& passData, rhi::CommandContext& commandContext)

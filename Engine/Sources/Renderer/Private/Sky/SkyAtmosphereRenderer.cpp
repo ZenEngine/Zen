@@ -77,7 +77,7 @@ namespace zen
 			Vector3f{ km, km, km },
 			Quaternion::FromRotationX(0.5f * Math::Pi),
 			Vector3f{ 0.0f, 0.0f, params.bottomRadiusKm }) };
-		const Matrix44f skyInvViewProj{ skyFromWorld * view.ViewProj().InverseFast() };
+		const Matrix44f skyInvViewProj{ skyFromWorld * view.GetViewProj().InverseFast() };
 		// 列 0..3 は連続配置(.g.h の offsetof static_assert が保証)なので行列を丸ごと memcpy できる。
 		static_assert(sizeof(Matrix44f) == 4 * sizeof(Vector4f));
 		std::memcpy(&atmosphere.skyInvViewProjCol0, &skyInvViewProj, sizeof(Matrix44f));
@@ -85,10 +85,10 @@ namespace zen
 		// サブピクセルジッタに意味が無く、雲(unjittered レイ・4x4 の時間再構成)がこれを読むと、各位相が
 		// 確定したフレームのジッタぶん LUT の地平線勾配がずれて 2x2 市松として履歴に固定される
 		// (計測: 位相平均 136〜147、r.AA 0 で消失)。
-		const Matrix44f skyInvViewProjUnjittered{ skyFromWorld * view.UnjitteredViewProj().InverseFast() };
+		const Matrix44f skyInvViewProjUnjittered{ skyFromWorld * view.GetUnjitteredViewProj().InverseFast() };
 
 		// カメラ位置をスカイ空間(km・Y/Z 入替)へ変換する。
-		const Vector3f cameraPosWs{ view.CameraPosition() };
+		const Vector3f cameraPosWs{ view.GetCameraPosition() };
 		atmosphere.cameraPosKm = Vector3f{
 			cameraPosWs.GetX() * km,
 			-cameraPosWs.GetZ() * km,
@@ -145,7 +145,7 @@ namespace zen
 		atmosphere.absorptionDensity1LinearTerm = -1.0f / 15.0f;
 
 		atmosphere.rayMarchMinMaxSpp = Vector2f{ params.rayMarchMinSpp, params.rayMarchMaxSpp };
-		atmosphere.screenResolution = Vector2f{ static_cast<float>(view.Width()), static_cast<float>(view.Height()) };
+		atmosphere.screenResolution = Vector2f{ static_cast<float>(view.GetWidth()), static_cast<float>(view.GetHeight()) };
 		atmosphere.transmittanceLutSize = Vector2f{
 			static_cast<float>(SkyAtmosphereFeature::kTransmittanceLutWidth),
 			static_cast<float>(SkyAtmosphereFeature::kTransmittanceLutHeight) };

@@ -184,8 +184,8 @@ namespace zen::test
 					view.SetFrameIndex(frameIndex + spec.id * 100); // viewport ローカルのカウンタ(scene 準備の境界には使われないこと)
 
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.cameraWorldPos = Vector3f{ 0.0f, 2.0f, -2.0f };
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;

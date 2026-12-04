@@ -71,8 +71,8 @@ namespace zen
 
 		//--- 評価(key = 点の番号 + 区間内の t。範囲外はクランプ)
 		/** 入力キーの上限(開いた曲線 = 点の数 - 1 / 閉じた曲線 = 点の数)。 */
-		[[nodiscard]] float MaxInputKey() const { return Curve().MaxInputKey(); }
-		[[nodiscard]] float GetLength() const { return Curve().Length(); }
+		[[nodiscard]] float MaxInputKey() const { return Curve().GetMaxInputKey(); }
+		[[nodiscard]] float GetLength() const { return Curve().GetLength(); }
 
 		[[nodiscard]] Vector3f GetLocationAtKey(float key, SplineSpace space = SplineSpace::Local) const;
 		/** 接線 dP/dkey(長さ付き)。向きだけ欲しいときは GetDirectionAtKey。 */
@@ -83,9 +83,9 @@ namespace zen
 		[[nodiscard]] Quaternion GetRotationAtKey(float key, SplineSpace space = SplineSpace::Local,
 			const Vector3f& up = Vector3f{ 0.0f, 1.0f, 0.0f }) const;
 
-		[[nodiscard]] float GetKeyAtDistance(float distance) const { return Curve().KeyAtDistance(distance); }
-		[[nodiscard]] float GetDistanceAtKey(float key) const { return Curve().DistanceAtKey(key); }
-		[[nodiscard]] float GetDistanceAtPoint(uint32_t index) const { return Curve().DistanceAtPoint(index); }
+		[[nodiscard]] float GetKeyAtDistance(float distance) const { return Curve().GetKeyAtDistance(distance); }
+		[[nodiscard]] float GetDistanceAtKey(float key) const { return Curve().GetDistanceAtKey(key); }
+		[[nodiscard]] float GetDistanceAtPoint(uint32_t index) const { return Curve().GetDistanceAtPoint(index); }
 
 		[[nodiscard]] Vector3f GetLocationAtDistance(float distance, SplineSpace space = SplineSpace::Local) const
 		{

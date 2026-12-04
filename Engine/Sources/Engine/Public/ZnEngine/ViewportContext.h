@@ -34,7 +34,7 @@ namespace zen
 	{
 	public:
 		/**
-		* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、描画入力(ViewFramePacket::historyEpoch → RenderView::HistoryKey())
+		* テンポラル履歴の世代。InvalidateTemporalHistory() で進み、描画入力(ViewFramePacket::historyEpoch から RenderView::GetHistoryKey() へ渡る)
 		* 経由で前フレームの視点行列・全履歴テクスチャ(TAA/SSR/雲/霧/DOF/Hi-Z)・露出適応が同じ世代で一括無効化される
 		* (行列だけ無効にして色履歴が残る、という分離事故を構造的に防ぐ)。
 		* 前フレームの視点行列そのものは描画側の状態(ViewState::viewMatrices)で、ここには置かない = 描画がゲーム側へ書かない。

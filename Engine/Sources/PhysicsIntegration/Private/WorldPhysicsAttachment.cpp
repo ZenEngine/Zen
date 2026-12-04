@@ -285,7 +285,7 @@ namespace zen
 		{
 			seed = Hash::Combine64(seed, std::bit_cast<uint64_t>(&collider.GetTypeInfo())); // 型の同一性(プロセス内でアドレスは安定)
 			seed = Hash::Combine64(seed, collider.IsQueryOnly() ? 1u : 0u);
-			seed = HashCollisionSettings(seed, collider.CollisionPreset(), collider.ObjectChannel(), collider.CollisionResponses());
+			seed = HashCollisionSettings(seed, collider.GetCollisionPreset(), collider.GetObjectChannel(), collider.GetCollisionResponses());
 			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
 			{
 				seed = Hash::Combine64(seed, static_cast<uint64_t>(meshCollider->Mode()));
@@ -596,9 +596,9 @@ namespace zen
 			std::optional<PhysicsCollisionProfile>& profile{ collider.IsQueryOnly() ? queryProfile : solidProfile };
 			if (!profile)
 			{
-				LogUnresolvedPreset(_world, collider.CollisionPreset(), id);
-				profile = ResolveCollisionProfile(_world, collider.CollisionPreset(), collider.ObjectChannel(),
-					collider.CollisionResponses());
+				LogUnresolvedPreset(_world, collider.GetCollisionPreset(), id);
+				profile = ResolveCollisionProfile(_world, collider.GetCollisionPreset(), collider.GetObjectChannel(),
+					collider.GetCollisionResponses());
 
 			}
 			if (const MeshColliderComponent* meshCollider{ Cast<const MeshColliderComponent>(&collider) })
@@ -803,7 +803,7 @@ namespace zen
 		binding.receivers.clear();
 		ForEachCollider(entity, [&binding](const ColliderComponent& collider)
 		{
-			if (!collider.NotifyOverlaps())
+			if (!collider.IsNotifyingOverlaps())
 			{
 				return;
 			}

@@ -64,12 +64,12 @@ namespace zen
 		std::memcpy(params.boundsMax, groom.boundsMax, sizeof(params.boundsMax));
 		params.selfShadowOpacity = groom.selfShadowOpacity;
 		params.localToWorld = groom.localToWorld;
-		params.worldToClip = view.ViewProj();
-		params.cameraWorldPos = view.CameraPosition();
+		params.worldToClip = view.GetViewProj();
+		params.cameraWorldPos = view.GetCameraPosition();
 		params.strandCount = groom.strandCount;
 		params.shading = shading;
-		params.width = static_cast<float>(view.Width());
-		params.height = static_cast<float>(view.Height());
+		params.width = static_cast<float>(view.GetWidth());
+		params.height = static_cast<float>(view.GetHeight());
 
 		struct LightingData
 		{
@@ -93,7 +93,7 @@ namespace zen
 				}
 				DeclareTranslucentLightingReads(builder, graph, lighting, rhi::PipelineAccess::SrvCompute, data.lighting);
 			},
-			[device = &_device, pipeline = _pipeline, params, lighting, viewConstantsVa = view.ViewConstants(),
+			[device = &_device, pipeline = _pipeline, params, lighting, viewConstantsVa = view.GetViewConstants(),
 				groups = (groom.strandCount + 63) / 64](
 				const RenderGraphRegistry& registry, const LightingData& data, rhi::CommandContext& ctx)
 			{

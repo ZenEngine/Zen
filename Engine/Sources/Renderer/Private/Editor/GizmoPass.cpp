@@ -232,7 +232,7 @@ namespace zen
 	{
 		// 読むのは**同期点で公開済みの見た目**だけ(view が運ぶ値。持ち主はフレームパケット)。ホバー/ドラッグの解決
 		// (TransformGizmo::Update)は入力処理としてゲーム側が済ませている = 描画パスがギズモ本体を読み書きしない。
-		const GizmoDrawState* const gizmoState{ view.GizmoDrawStateOrNull() };
+		const GizmoDrawState* const gizmoState{ view.GetGizmoDrawStateOrNull() };
 		if (gizmoState == nullptr)
 		{
 			return ldrColor; // この view へはギズモの見た目が渡されていない
@@ -245,7 +245,7 @@ namespace zen
 		}
 		// ギズモはグローバル単一状態 — 複数ペイン(4 分割)ではフォーカス中の view だけが描く
 		// (Update もその view の視点で解かれている)。0 = 制限なし。
-		if (gizmo.activeViewId != 0 && view.ViewId() != gizmo.activeViewId)
+		if (gizmo.activeViewId != 0 && view.GetViewId() != gizmo.activeViewId)
 		{
 			return ldrColor;
 		}
@@ -443,7 +443,7 @@ namespace zen
 			{
 				passData.output = builder.UseColorTarget(graph.CreateRTV(ldrColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), viewConstantsVa = view.ViewConstantsUnjittered(),
+			[device = &_device, pipeline = _pipeline.For(graph.GetTextureDesc(ldrColor).format), viewConstantsVa = view.GetViewConstantsUnjittered(),
 				vertexSrv, vertexOffset, vertexCount](
 				const RenderGraphRegistry&, const GizmoPassData&, rhi::CommandContext& commandContext)
 			{

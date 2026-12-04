@@ -55,10 +55,10 @@ namespace zen
 		, view{ view_ }
 		, state{ state_ }
 		, meshletScene{ scene_ != nullptr ? &scene_->GetMeshletScene() : nullptr } // シーン寿命(RenderScene 所有)
-		, width{ view_.Width() }
-		, height{ view_.Height() }
-		, outputWidth{ view_.OutputWidth() }
-		, outputHeight{ view_.OutputHeight() }
+		, width{ view_.GetWidth() }
+		, height{ view_.GetHeight() }
+		, outputWidth{ view_.GetOutputWidth() }
+		, outputHeight{ view_.GetOutputHeight() }
 		, branch{ branch_ }
 		, frameIndex{ frameIndex_ }
 		, blackboard{ graph_ }
@@ -231,13 +231,13 @@ namespace zen
 		if (scene != nullptr)
 		{
 			// パストレーサの需要 = この view か、同じ scene を描く他の view(結線層がフレームの入力から求めて view に載せる)。
-			PrepareScene(graph, *scene, view.Settings().pathTracing || view.ScenePathTracerDemand());
+			PrepareScene(graph, *scene, view.GetSettings().pathTracing || view.HasScenePathTracerDemand());
 		}
 		// stats.RenderPhases: ここから関数の終わりまで = この view の準備とグラフの構築(scene の準備を除く)。
 		const RenderPhaseScope viewBuildPhase{ RenderPhaseZone::ViewBuild };
 
 		// 分岐は view の表示モードで先に確定する(不要な段は準備も呼ばない)。
-		const RenderBranch branch{ SelectBranch(view.Settings().viewMode) };
+		const RenderBranch branch{ SelectBranch(view.GetSettings().viewMode) };
 		const Impl& p{ *_impl };
 		RenderFrame frame{ _settings, graph, scene, view, state, branch, _device.FrameCount() };
 
@@ -319,7 +319,7 @@ namespace zen
 		AddDecals(frame, *p.decalPass);                // FrameGBuffer を書き足す(法線を変えるので SSAO より前)
 		// Velocity はデカールの後・SSAO / SSR の前。履歴再投影の消費者(SSR / RT 反射・TAA・DOF / MB・外部アップスケーラ)が
 		// 全員読める位置。パストレーサが置き換える見込みのフレームは消費者が居ないので積まない。
-		AddVelocity(frame, *p.velocityPass, WouldPathTrace(frame.view.Settings(), *p.pathTracerPass)); // → FrameVelocity
+		AddVelocity(frame, *p.velocityPass, WouldPathTrace(frame.view.GetSettings(), *p.pathTracerPass)); // → FrameVelocity
 		// r.SSAO.Async で compute キューへ積むと、後続のグラフィックス作業(Environment 以降)と重なる(RenderPipeline.md §2-1-f)。
 		const RGTextureHandle ssao{ AddSsao(frame, *p.ssaoPass, *p.occluderAoPass) };
 		p.sky->AddCloudShadowMap(frame);               // → CloudShadowMapOutput
@@ -366,8 +366,8 @@ namespace zen
 		{
 			AddSsrColorCapture(frame, *p.ssrPass, ssr);  // 翌フレームの反射ソース(TAA 後・Bloom 前の HDR)
 		}
-		// DOF → モーションブラー → 分離半透明の合成 → Bloom。
-		const RGTextureHandle preBloomSceneColor{ p.postProcess->AddPasses(frame, *p.velocityPass, separateTranslucency) };
+		// DOF → モーションブラー → 分離半透明の合成 → Bloom のピラミッド(合成は AddTonemap。シーンカラーは Bloom を含まない)。
+		const FrameBloom bloom{ p.postProcess->AddPasses(frame, *p.velocityPass, separateTranslucency) };
 		RGTextureHandle upscaledColor{};
 		if (_temporalUpscaler != nullptr && branch == RenderBranch::Main)
 		{
@@ -376,8 +376,8 @@ namespace zen
 		}
 
 		// ---- 露出・出力解像度・トーンマップ ----
-		// 測光は両分岐とも内部解像度の HDR(Bloom 合成前)。アップスケールとバッファ可視化より前。
-		const FrameExposure exposure{ AddExposure(frame, *p.autoExposurePass, preBloomSceneColor) };
+		// 測光は両分岐とも内部解像度の HDR(Bloom を含まない)。アップスケールとバッファ可視化より前。
+		const FrameExposure exposure{ AddExposure(frame, *p.autoExposurePass) };
 		if (branch == RenderBranch::DebugView)
 		{
 			DebugViewSources sources{};
@@ -392,11 +392,11 @@ namespace zen
 		{
 			if (p.localExposurePass != nullptr)
 			{
-				localExposure = AddLocalExposure(frame, *p.localExposurePass, exposure, preBloomSceneColor);
+				localExposure = AddLocalExposure(frame, *p.localExposurePass, exposure);
 			}
 			// 出力解像度の色 + 深度(内部 == 出力は素通し)。以降の段は解像度で分岐しない。
 			const FrameOutputColor outputColor{ AddUpscale(frame, *p.resamplePass, upscaledColor) };
-			AddTonemap(frame, *p.tonemapPass, outputColor, exposure, localExposure); // → FrameFinalOutput::color / FrameFinalOutput::hdrColor
+			AddTonemap(frame, *p.tonemapPass, outputColor, exposure, localExposure, bloom); // → FrameFinalOutput::color / FrameFinalOutput::hdrColor
 			AddFxaa(frame, *p.fxaaPass);               // r.AA 2 のときだけ
 			// 深度を読むオーバーレイ(グリッド / アイコン / デバッグ描画)。深度は出力解像度のもの。
 			p.sceneOverlay->AddPasses(frame, outputColor.depth, p.gbuffer->Stats());

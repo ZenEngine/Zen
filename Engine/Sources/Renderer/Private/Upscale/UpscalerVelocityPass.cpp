@@ -30,8 +30,8 @@ namespace zen
 	RGTextureHandle UpscalerVelocityPass::AddPass(RenderGraph& graph, const RGTextureHandle velocity,
 		const RGTextureHandle sceneDepth, const RenderView& view)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		rhi::TextureDesc outDesc{};
 		outDesc.width = width;
@@ -54,7 +54,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.Write(graph.CreateUAV(output));
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(), width, height](
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.GetViewConstants(), width, height](
 				const RenderGraphRegistry& registry, const PassData& passData, rhi::CommandContext& commandContext)
 			{
 				upscalergen::gUpscalerVelocityCB constants{};

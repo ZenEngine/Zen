@@ -161,12 +161,12 @@ namespace zen::test
 					view.SetViewTransforms(Matrix44f::Identity, Matrix44f::PerspectiveInfiniteReverseRh(1.0471976f,
 						static_cast<float>(kWidth) / static_cast<float>(kHeight), kNear));
 					view.SetNearPlane(kNear);
-					view.SetPrevViewProj(view.ViewProj());
+					view.SetPrevViewProj(view.GetViewProj());
 					view.SetFrameIndex(frame);
 					const TemporalJitterPixels jitter{ HaltonJitterPixels(frame, 8) };
 					PerViewConstants perView{};
-					perView.viewProj = view.ViewProj();
-					perView.invViewProj = view.ViewProj().InverseFast();
+					perView.viewProj = view.GetViewProj();
+					perView.invViewProj = view.GetViewProj().InverseFast();
 					perView.prevViewProj = perView.viewProj;
 					perView.prevInvViewProj = perView.invViewProj;
 					perView.invViewProjUnjittered = perView.invViewProj;

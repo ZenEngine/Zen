@@ -216,10 +216,10 @@ TEST(SceneSyncWorldApplierTest, AttachComponentAppliesStringFields)
 	ASSERT_NE(entity, nullptr);
 	const BoxColliderComponent* const collider{ entity->FindComponentByType<BoxColliderComponent>() };
 	ASSERT_NE(collider, nullptr);
-	EXPECT_TRUE(collider->CollisionPreset().Equals(StringView{ u8"OverlapAll" }));
+	EXPECT_TRUE(collider->GetCollisionPreset().Equals(StringView{ u8"OverlapAll" }));
 	// 同じ個体の更新で空に戻せる。
 	f.applier->AttachComponent(1, "BoxColliderComponent", ZtfsDoc{}.Utf8("_collisionPreset", "").Bytes(), 30);
-	EXPECT_TRUE(collider->CollisionPreset().IsEmpty());
+	EXPECT_TRUE(collider->GetCollisionPreset().IsEmpty());
 }
 
 TEST(SceneSyncWorldApplierTest, ComponentIdIdentifiesTheIndividual_CreateUpdateDelete)

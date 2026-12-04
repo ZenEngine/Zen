@@ -18,44 +18,44 @@ namespace zen
 	RenderView::RenderView(RenderView&&) noexcept = default;
 	RenderView& RenderView::operator=(RenderView&&) noexcept = default;
 
-	const RenderViewDesc& RenderView::GetDesc() const noexcept
+	const RenderViewDesc& RenderView::GetDesc() const
 	{
 		return _desc;
 	}
 
-	void RenderView::SetDesc(RenderViewDesc desc) noexcept
+	void RenderView::SetDesc(RenderViewDesc desc)
 	{
 		_desc = desc;
 	}
 
-	StringId RenderView::GetName() const noexcept
+	StringId RenderView::GetName() const
 	{
 		return _desc.name;
 	}
 
-	void RenderView::SetName(StringId name) noexcept
+	void RenderView::SetName(StringId name)
 	{
 		_desc.name = name;
 	}
 
-	void RenderView::SetViewport(const rhi::Viewport& viewport) noexcept
+	void RenderView::SetViewport(const rhi::Viewport& viewport)
 	{
 		_desc.viewport = viewport;
 		_desc.useViewport = true;
 	}
 
-	void RenderView::ClearViewport() noexcept
+	void RenderView::ClearViewport()
 	{
 		_desc.useViewport = false;
 	}
 
-	void RenderView::SetScissor(const rhi::ScissorRect& scissor) noexcept
+	void RenderView::SetScissor(const rhi::ScissorRect& scissor)
 	{
 		_desc.scissor = scissor;
 		_desc.useScissor = true;
 	}
 
-	void RenderView::ClearScissor() noexcept
+	void RenderView::ClearScissor()
 	{
 		_desc.useScissor = false;
 	}
@@ -69,12 +69,12 @@ namespace zen
 		}
 	}
 
-	size_t RenderView::GetDrawPacketCount(DrawListTag tag) const noexcept
+	size_t RenderView::NumDrawPackets(DrawListTag tag) const
 	{
 		return _drawLists[ListIndex(tag)].Num();
 	}
 
-	bool RenderView::HasDrawPackets(DrawListTag tag) const noexcept
+	bool RenderView::HasDrawPackets(DrawListTag tag) const
 	{
 		return !_drawLists[ListIndex(tag)].IsEmpty();
 	}
@@ -84,7 +84,7 @@ namespace zen
 		_drawLists[ListIndex(tag)].Reserve(count);
 	}
 
-	void RenderView::ResetDrawPackets() noexcept
+	void RenderView::ResetDrawPackets()
 	{
 		for (TArray<DrawPacket>& list : _drawLists)
 		{
@@ -102,7 +102,7 @@ namespace zen
 		_drawLists[ListIndex(tag)].Add(std::move(packet));
 	}
 
-	zen::Span<const DrawPacket> RenderView::GetDrawList(DrawListTag tag) const noexcept
+	zen::Span<const DrawPacket> RenderView::GetDrawList(DrawListTag tag) const
 	{
 		const TArray<DrawPacket>& list{ _drawLists[ListIndex(tag)] };
 		return zen::Span<const DrawPacket>{ list.GetData(), list.Num() };

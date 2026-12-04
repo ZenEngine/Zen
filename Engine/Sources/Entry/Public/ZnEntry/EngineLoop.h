@@ -38,8 +38,17 @@ namespace zen
 		struct PlayerInputDesc;
 	}
 
-	class EngineViewPresentation; // EngineLoop.cpp(IViewPresentation の実装: 画面フェード + 見え方の先読み)
+	class EngineViewPresentation; // IViewPresentation の実装: 画面フェード + 見え方の先読み(Private/EngineViewPresentation.h)
+	class FramePhaseTimer;        // フレーム位相ごとの CPU 時間の計測(Private/FramePhaseTimer.h)
+	class WorldGameClock;
 
+	/**
+	* 合成ルート: エンジンのサービスを生成し(PreInit)、1 フレームの手順を決まった順に呼ぶ(Tick)。
+	* ここが持つのは「何を・どの順に」だけ。機能の中身・コンソールコマンド・起動引数の解釈は機能側に置く(AGENTS.md §3)。
+	* 実装は Private/EngineLoop*.cpp に分かれている:
+	*   EngineLoop.cpp(Tick の手順)/ EngineLoopInit.cpp(PreInit の手順と Shutdown)/ EngineLoopWindow.cpp(窓・UI・入力の生成)/
+	*   EngineLoopFrame.cpp(ゲーム側から描画側への受け渡し)/ EngineLoopPlay.cpp(Play の開始と終了)/ EngineLoopAutomation.cpp(無人実行)
+	*/
 	class EngineLoop final
 	{
 	public:
@@ -134,6 +143,50 @@ namespace zen
 		void RegisterWorldSubsystems(World& world);   // render→physics→anim を登録(破棄は逆順=render 最後)
 		void InitializeWorldSubsystems(World& world); // Initialize+TaskSystem 注入+physics→描画 push 結線
 
+		//--- PreInit の段(EngineLoopInit.cpp / EngineLoopWindow.cpp)。呼ぶ順は PreInit に書いてある。 ---
+		void InitCoreServices();
+		void StartScriptHost();
+		void CreateRenderSystem();
+		void RegisterStandardSets();
+		void LoadGameScripts();
+		void InitEditorWorld();
+		void ApplyStartupGameSetup();
+		void CreateMainViewport();
+		void CreateMainWindow();
+		void CreateUiAndInput();
+		void BindScriptInput();
+		void BindUiRenderer();
+		void CreateDevPreview();
+		void BuildSceneLayer();
+
+		//--- Tick の段(EngineLoop.cpp)。呼ぶ順は Tick に書いてある。 ---
+		[[nodiscard]] uint64_t BeginTickRenderFrame();      // 戻り値 = 今 tick の描画フレーム番号
+		[[nodiscard]] float AdvanceFrameTime();             // 戻り値 = 今 tick の deltaSeconds
+		[[nodiscard]] bool BeginGameClockFrame(float deltaSeconds); // 戻り値 = ゲームがこのフレーム進むか(Pause 中は false)
+		void EvaluateInput(float deltaSeconds, bool gameAdvancing);
+		void ConsumePlayViewCommands();
+		void FollowActiveSceneOnMainViewport();
+		void PublishViewTimes(uint64_t renderFrameIndex);
+		void TickConsoles();
+		[[nodiscard]] bool CompleteDeferredFrame(bool deferConsume); // 戻り値 = 持ち越したフレームを今 tick で片付けた
+		void FlushPendingDestroys();
+		void VisualizeActiveWorld();
+		void UpdateGizmo();
+		void UpdateGameUi(float deltaSeconds);
+		void PublishViewportDrawItems();
+		void CloseOrCarryFrame(bool deferConsume);
+		void EndFrameStats();
+
+		//--- 無人実行(EngineLoopAutomation.cpp): --exec-at / --screenshot-* / --exit-frame / --pick-frame ---
+		void ReadAutomationOptions();
+		void RunExecAtCommands();
+		void UpdateScreenshotAutomation();
+		void UpdatePickDiagnostics();
+
+		/** Play 中の GameWorld の時計(編集中は nullptr)。ExitPlay で時計ごと消えるので、保持せず使うたびに引く。 */
+		[[nodiscard]] WorldGameClock* FindActiveGameClock();
+		std::unique_ptr<FramePhaseTimer> _phaseTimer; // stats.FramePhases(コンストラクタで生成 = 常に有効)
+
 		uint64_t _frameCount{ 0 };
 		double _timeSeconds{ 0.0 }; // 起動からの経過秒(deltaSeconds の累積。ViewportContext へ float で配る)
 		// 自動化(CI/自動チューニング): --screenshot-frame=N [--screenshot-name=X] --exit-frame=M
@@ -172,7 +225,6 @@ namespace zen
 		InplaceFunction<void()> _onStopRequested{}; // 実行側 client の Stop 要求(Escape)→ policy へ
 		InplaceFunction<void(const PlayStateInfo&)> _onPlayStateChanged{}; // Pause/Step の状態通知
 		PlayStateInfo _lastPlayState{};             // 最後に通知した状態(変化時だけ通知する)
-		void ApplyPauseCommands();                  // console の play.pause/resume/step を GameWorld の時計へ反映
 		void NotifyPlayStateIfChanged();
 		std::unique_ptr<UiSystem> _uiSystem{};              // ゲームUI(UiRoot 所有。binding flush→layout→paint を PreRender 後に駆動)
 		std::shared_ptr<UiWindow> _mainWindow{};            // メインウィンドウ(UIビューポートサイズの取得元)
@@ -192,7 +244,7 @@ namespace zen
 		void RenderPublishedFrame(bool pumpMessages = true);
 
 		//--- sim と描画を重ねる(r.FramePacket.Overlap。RenderThread_WorldPartition_FastGeo_Review.md §7-5 の段 7)---
-		struct RenderChain; // 描画の連鎖を走らせるスレッドと、その受け渡しの状態(.cpp)
+		struct RenderChain; // 描画の連鎖を走らせるスレッドと、その受け渡しの状態(Private/EngineLoopRenderChain.h)
 		std::unique_ptr<RenderChain> _renderChain{};
 		bool _renderChainKicked{ false }; // 公開したフレームの描画を連鎖へ渡した(次の同期点の頭で完了を待って後始末する)
 		/** 公開済みのフレームの描画を、描画の連鎖(別のスレッド)へ渡す。UI の構築はここ(ゲーム側)で済ませる。 */

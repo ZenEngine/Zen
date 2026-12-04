@@ -161,6 +161,7 @@ Engine/Tools/Presubmit/
 | `no-local-pi` | C++ / Slang(`MathUtility.h` と `ZnShaders/Core/Math` を除く) | `PI` / `kPi` などの定数定義、`3\.14159` リテラル | §3 数学 / §4 |
 | `no-env-fixed-path` | コード・スクリプト・CI・テスト(`.md` を除く)。C++/C#/Slang は文字列リテラルとコード部分(コメントは見ない)、`.ps1 .bat .yml .json .toml` はコメント以外の全行 | ドライブ文字の絶対パス一般: `[A-Za-z]:` の後に区切り `(\\\\|\\|/)`(C++ のエスケープ `\\` を含む)。ディレクトリ名は限定しない。加えて `Program Files`、`AppData`、`\Users\<名前>`、MSYS 形式 `/[a-z]/`(`.sh` のみ)。`%ProgramFiles%`・`${env:...}`・`$PSScriptRoot` 由来は当たらない。パス処理そのもののテスト(例: `PathsTest.cpp:65` の正規化入力)は抑止+理由 | §7 |
 | `no-product-style-comment` | コード(コメントの中だけを見る) | `(UE|Unreal|Unity|Godot)\s*(風|ライク|相当|like)` | §7 引用 |
+| `cpp-public-header-comment-markup` | 公開ヘッダ(`Engine/Sources/**/Public/**`・`Engine/Plugins/**/Public/**` の `.h .hpp .inl`。コメントの中だけを見る) | `**太字**` と `→`。括弧の補足・文体・`@param` を足す条件は機械では見ない(レビューの担当) | §3 コメント |
 | `cs-no-view-vm-backdoor` | `Engine/Sources/Editor/**/*.cs` | `EditorTabWindow\.Find\(` | §5 |
 | `cs-observable-property-partial` | 同上 | `[ObservableProperty]` の次の宣言行が `partial` プロパティでない(フィールドに付いている) | §5 |
 | `ps-write-encoding` | `*.ps1` | `Set-Content` / `Add-Content` / `Out-File` に `-Encoding` が無い(出力側) | §6 |

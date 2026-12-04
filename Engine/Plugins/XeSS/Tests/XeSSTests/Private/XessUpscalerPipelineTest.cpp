@@ -168,7 +168,7 @@ namespace zen::test
 				view.SetDimensions(renderWidth, renderHeight);
 				view.SetOutputDimensions(kWidth, kHeight);
 				view.SetViewTransforms(worldToView, viewToClip);
-				view.SetUnjitteredViewProj(view.ViewProj());
+				view.SetUnjitteredViewProj(view.GetViewProj());
 				view.SetJitter(temporal.pixelX * 2.0f / static_cast<float>(renderWidth), temporal.pixelY * 2.0f / static_cast<float>(renderHeight));
 				view.SetViewId(kViewportId);
 				view.SetNearPlane(0.1f);
@@ -182,8 +182,8 @@ namespace zen::test
 				view.SetTemporalEpoch(epoch);
 
 				PerViewConstants perView{};
-				perView.viewProj = view.ViewProj();
-				perView.invViewProj = view.ViewProj().InverseFast();
+				perView.viewProj = view.GetViewProj();
+				perView.invViewProj = view.GetViewProj().InverseFast();
 				perView.cameraWorldPos = Vector3f{ 0.0f, 2.0f, -2.0f };
 				perView.prevViewProj = perView.viewProj;
 				perView.prevInvViewProj = perView.invViewProj;

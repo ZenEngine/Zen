@@ -59,8 +59,8 @@ namespace zen
 		Span<const DrawPacket> packets, RenderView& view, const MeshletVelocityDraw* meshlet)
 	{
 		rhi::TextureDesc velocityDesc{};
-		velocityDesc.width = view.Width();
-		velocityDesc.height = view.Height();
+		velocityDesc.width = view.GetWidth();
+		velocityDesc.height = view.GetHeight();
 		velocityDesc.format = rhi::TextureFormat::R16G16_Float;
 		velocityDesc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle velocity{ graph.CreateTexture(u8"Velocity", velocityDesc) };
@@ -108,7 +108,7 @@ namespace zen
 				}
 			},
 			[device = &_device, pipeline = _pipeline, meshletPipeline = _meshletPipeline,
-				viewConstantsVa = view.ViewConstants()](
+				viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& registry, const VelocityPassData& passData, rhi::CommandContext& commandContext)
 			{
 				if (!passData.packets.empty())

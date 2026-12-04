@@ -31,8 +31,8 @@ namespace zen
 		RGTextureHandle sceneDepth, RGTextureHandle velocity, RenderView& view, HistoryTexture& viewHistory,
 		const TaaSettings& settings)
 	{
-		const uint32_t width{ view.Width() };
-		const uint32_t height{ view.Height() };
+		const uint32_t width{ view.GetWidth() };
+		const uint32_t height{ view.GetHeight() };
 
 		// 履歴(ping-pong)。cur は resolve が全画素上書きし、そのまま次段のシーンカラーになる。
 		// steadyAccess は既定 SrvPixel: cur は最終的に Tonemap(pixel SRV)で読まれて終わるため、
@@ -43,7 +43,7 @@ namespace zen
 		historyDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		historyDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		HistoryTexture& history{ viewHistory }; // view 状態(ViewportId 対応。ViewState)が所有
-		const HistoryTextureHandles handles{ history.Import(graph, historyDesc, view.HistoryKey()) };
+		const HistoryTextureHandles handles{ history.Import(graph, historyDesc, view.GetHistoryKey()) };
 
 		struct TaaPassData
 		{
@@ -66,7 +66,7 @@ namespace zen
 				}
 				passData.historyCur = builder.Write(graph.CreateUAV(handles.cur));
 			},
-			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.ViewConstants(),
+			[device = &_device, pipeline = _pipeline, viewConstantsVa = view.GetViewConstants(),
 				historyValid = handles.valid, width, height, settings](
 				const RenderGraphRegistry& registry, const TaaPassData& passData, rhi::CommandContext& commandContext)
 			{

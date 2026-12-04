@@ -48,7 +48,7 @@ namespace zen
 		{
 			const VolumetricFogFeature& fog{ scene->GetVolumetricFogFeature() };
 			if (fog.IsActive() && GCVarVolumetricFog.Get() != 0
-				&& view.Settings().IsShown(ShowFlags::VolumetricFog) && !IsOrthographicView(view))
+				&& view.GetSettings().IsShown(ShowFlags::VolumetricFog) && !IsOrthographicView(view))
 			{
 				fogVolume.integratedSrv = pass.PrepareView(frame.state, frame.width, frame.height);
 				fogVolume.maxDistance = fog.Parameters().maxDistance;
@@ -95,7 +95,7 @@ namespace zen
 		volumeDesc.format = rhi::TextureFormat::R16G16B16A16_Float;
 		volumeDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
 		const RGTextureHandle material{ graph.CreateTexture(u8"VolumetricFogMaterial", volumeDesc) };
-		const HistoryTextureHandles scatterHistory{ frame.state.fogHistory.Import(graph, volumeDesc, view.HistoryKey()) };
+		const HistoryTextureHandles scatterHistory{ frame.state.fogHistory.Import(graph, volumeDesc, view.GetHistoryKey()) };
 		constexpr rhi::PipelineAccess kIntegratedSteady{ rhi::PipelineAccess::SrvCompute | rhi::PipelineAccess::SrvPixel };
 		const rhi::TextureHandle integratedTexture{ pass.IntegratedTexture(frame.state) };
 		const RGTextureHandle integrated{ graph.ImportTexture(u8"VolumetricFogIntegrated", integratedTexture,
@@ -115,7 +115,7 @@ namespace zen
 			}
 			return result;
 		} };
-		const uint32_t jitterIndex{ static_cast<uint32_t>(view.FrameIndex() % 16u) + 1u };
+		const uint32_t jitterIndex{ static_cast<uint32_t>(view.GetFrameIndex() % 16u) + 1u };
 		// 定数(2.7KB)は execute ラムダにキャプチャできない(上限あり)ので frame メモリに置いてポインタを渡す。
 		// 4 パスは直列実行なので 1 つを共有し、各パスが自分の SRV/UAV index を詰めてから upload する。
 		shadergen::gFogCB* const base{ graph.AllocateFrameArray<shadergen::gFogCB>(1).data() };
@@ -123,10 +123,10 @@ namespace zen
 		base->gridX = gridX;
 		base->gridY = gridY;
 		base->sliceCount = kSlices;
-		base->frameIndex = static_cast<uint32_t>(view.FrameIndex());
+		base->frameIndex = static_cast<uint32_t>(view.GetFrameIndex());
 		base->fogNear = VolumetricFogPass::kFogNearMeters;
 		base->fogFar = (std::max)(params.maxDistance, VolumetricFogPass::kFogNearMeters * 4.0f);
-		base->cameraNear = view.NearPlane();
+		base->cameraNear = view.GetNearPlane();
 		base->invLogFarOverNear = 1.0f / std::log(base->fogFar / base->fogNear);
 		base->density = (std::max)(params.density, 0.0f);
 		base->heightFalloff = (std::max)(params.heightFalloff, 0.0f);
@@ -143,7 +143,7 @@ namespace zen
 		base->noiseStrength = std::clamp(params.noiseStrength, 0.0f, 1.0f);
 		base->windX = params.windX;
 		base->windZ = params.windZ;
-		base->timeSeconds = view.TimeSeconds();
+		base->timeSeconds = view.GetTimeSeconds();
 		base->screenWidth = static_cast<float>(frame.width);
 		base->screenHeight = static_cast<float>(frame.height);
 		base->historyValid = scatterHistory.valid ? 1u : 0u;
@@ -158,7 +158,7 @@ namespace zen
 			base->volumes[i].halfExtent = Vector3f{ d.halfExtent[0], d.halfExtent[1], d.halfExtent[2] };
 			base->volumes[i].falloff = d.falloff;
 		}
-		const rhi::GpuVirtualAddress viewConstantsVa{ view.ViewConstants() };
+		const rhi::GpuVirtualAddress viewConstantsVa{ view.GetViewConstants() };
 		rhi::Device* const device{ &rhiDevice };
 
 		// ---- 1. 注入 ----

@@ -95,7 +95,7 @@ namespace zen::test
 				mask.Set(DrawListTags::Velocity);
 				view.SetDrawListMask(mask);
 				_meshes->CollectDrawPackets(view);
-				return view.GetDrawPacketCount(DrawListTags::Velocity);
+				return view.NumDrawPackets(DrawListTags::Velocity);
 			}
 
 			[[nodiscard]] const MeshInstance& Instance(const MeshHandle handle) const

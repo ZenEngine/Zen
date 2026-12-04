@@ -16,7 +16,7 @@ namespace zen
 
 	[[nodiscard]] inline HairDepthLinearize MakeHairDepthLinearize(const RenderView& view) noexcept
 	{
-		const Matrix44f& proj{ view.ViewToClip() };
+		const Matrix44f& proj{ view.GetViewToClip() };
 		HairDepthLinearize result{};
 		result.mul = -proj.GetColumn(3).GetZ();
 		result.add = proj.GetColumn(2).GetZ();

@@ -89,9 +89,18 @@ namespace zen
 			(std::max)(GCVarDebugViewTexelReference.Get(), 1)) };
 
 		// カメラレイ復元(RT モード)。Meshlet モードは VS 再現用に viewProj そのものも要る。
-		const Matrix44f viewProj{ view.ViewProj() };
+		const Matrix44f viewProj{ view.GetViewProj() };
 		const Matrix44f invViewProj{ viewProj.InverseFast() };
-		const Vector3f cameraPos{ view.CameraPosition() };
+		const Vector3f cameraPos{ view.GetCameraPosition() };
+
+		// TextureStreaming(34)用: マテリアルのサンプラの異方性の上限。CVar は RenderIntegration にある(名前で引く。無ければ 1 = 異方性なし)。
+		// ここ(グラフを組む側)で引く: 実行ラムダはワーカーで走りうるので、ConsoleRegistry(ゲームスレッド前提)に触らない。
+		uint32_t materialMaxAnisotropy{ 1 };
+		if (const ICVar* const anisotropy{ ConsoleRegistry::Get().FindCVar(u8"r.Material.MaxAnisotropy") }; anisotropy != nullptr)
+		{
+			const String text{ anisotropy->GetValueString() };
+			materialMaxAnisotropy = static_cast<uint32_t>(std::clamp(std::atoi(reinterpret_cast<const char*>(text.c_str())), 1, 16));
+		}
 
 		rhi::TextureDesc ldrDesc{};
 		ldrDesc.width = width;
@@ -261,6 +270,7 @@ namespace zen
 				fogVolumeSrv = inputs.fogVolumeSrv, fogMaxDistance = inputs.fogMaxDistance,
 				clusterGrid = inputs.clusterGrid, meshletSlotsSrv = inputs.meshletSlotsSrv, swRasterAll = inputs.swRasterAll,
 				meshletSlotTexturesSrv = inputs.meshletSlotTexturesSrv, meshletSlotUvDensitySrv = inputs.meshletSlotUvDensitySrv,
+				materialMaxAnisotropy,
 				bucketInfo = bucketInfoCopy, bucketCount = bucketCountClamped,
 				texelReference = texelReference, terrainWorldData = inputs.terrainWorldData,
 				terrainWorldDataSlot = inputs.terrainWorldDataSlot, width, height](
@@ -328,14 +338,7 @@ namespace zen
 				constants.slotsIndex = meshletSlotsSrv;
 				constants.slotTexturesIndex = meshletSlotTexturesSrv; // TextureStreaming(34)
 				constants.slotUvDensityIndex = meshletSlotUvDensitySrv; // MeshUvDensity(39)/ PrimitiveDistance(40)
-				// TextureStreaming(34)の「要る mip」をハードウェアの mip 選択に合わせるための、マテリアルのサンプラの異方性の上限。
-				// CVar は RenderIntegration にある(名前で引く。無ければ 1 = 異方性なし)。
-				{
-					const ICVar* const anisotropy{ ConsoleRegistry::Get().FindCVar(u8"r.Material.MaxAnisotropy") };
-					const String text{ anisotropy != nullptr ? anisotropy->GetValueString() : String{ u8"1" } };
-					const int32_t value{ std::atoi(reinterpret_cast<const char*>(text.c_str())) };
-					constants.maxAnisotropy = static_cast<uint32_t>(std::clamp(value, 1, 16));
-				}
+				constants.maxAnisotropy = materialMaxAnisotropy; // TextureStreaming(34)の「要る mip」をサンプラの mip 選択に合わせる
 				constants.bucketCount = bucketCount;
 				constants.texelDensityReference = texelReference;
 				constants.materialParamsIndex = passData.materialParamsIndex;

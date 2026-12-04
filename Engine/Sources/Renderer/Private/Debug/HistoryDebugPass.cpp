@@ -27,8 +27,8 @@ namespace zen
 	RGTextureHandle HistoryDebugPass::AddPass(RenderGraph& graph, const RenderView& view,
 		RGTextureHandle sceneColor, RGTextureHandle sceneDepth, int32_t mode, HistoryTexture& viewHistory)
 	{
-		const uint32_t width{ view.OutputWidth() };  // LDR(出力解像度)の履歴
-		const uint32_t height{ view.OutputHeight() };
+		const uint32_t width{ view.GetOutputWidth() };  // LDR(出力解像度)の履歴
+		const uint32_t height{ view.GetOutputHeight() };
 		if (width == 0 || height == 0)
 		{
 			return sceneColor;
@@ -43,7 +43,7 @@ namespace zen
 		desc.height = height;
 		desc.format = rhi::TextureFormat::R8G8B8A8_Unorm;
 		desc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource;
-		const HistoryTextureHandles hist{ history.Import(graph, desc, view.HistoryKey()) };
+		const HistoryTextureHandles hist{ history.Import(graph, desc, view.GetHistoryKey()) };
 
 		struct HistoryDebugPassData
 		{
@@ -65,7 +65,7 @@ namespace zen
 				passData.output = builder.Write(graph.CreateUAV(hist.cur));
 			},
 			[device = &_device, pipeline = _pipeline, mode, width, height,
-				historyValid = hist.valid, viewConstantsVa = view.ViewConstants()](
+				historyValid = hist.valid, viewConstantsVa = view.GetViewConstants()](
 				const RenderGraphRegistry& registry, const HistoryDebugPassData& passData, rhi::CommandContext& commandContext)
 			{
 				generated::targets::windows_dx12::gHistoryDebugConstantsCB constants{};

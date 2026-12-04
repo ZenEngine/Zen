@@ -108,8 +108,8 @@ namespace zen::test
 			view.SetFrameIndex(frame);
 			view.SetPostProcess(desc.postProcess);
 			PerViewConstants perView{};
-			perView.viewProj = view.ViewProj();
-			perView.invViewProj = view.ViewProj().InverseFast();
+			perView.viewProj = view.GetViewProj();
+			perView.invViewProj = view.GetViewProj().InverseFast();
 			perView.cameraWorldPos = desc.cameraWs;
 			perView.prevViewProj = perView.viewProj;
 			perView.prevInvViewProj = perView.invViewProj;

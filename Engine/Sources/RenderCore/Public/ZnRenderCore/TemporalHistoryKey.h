@@ -12,7 +12,7 @@ namespace zen
 	*                 ViewportContext::InvalidateTemporalHistory() が進める。前フレーム行列(ViewHistory)と
 	*                 色履歴(HistoryTexture 群)と露出適応が**同じ世代**で一括無効化される。
 	*
-	* HistoryTexture::Import と各パスはこのキーを RenderView::HistoryKey() から受け取り、内部で世代/連続性を
+	* HistoryTexture::Import と各パスはこのキーを RenderView::GetHistoryKey() から受け取り、内部で世代/連続性を
 	* 照合する = 無効化の箇所ごとに履歴を列挙しなくてよい(漏れが構造的に起きない)。
 	*/
 	struct TemporalHistoryKey final

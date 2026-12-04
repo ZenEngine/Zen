@@ -73,7 +73,7 @@ namespace zen
 				passData.depth = builder.Read(graph.CreateSRV(sceneDepth));
 				passData.output = builder.UseColorTarget(graph.CreateRTV(sceneColor), rhi::RenderTargetAction::Load_Store);
 			},
-			[device = &_device, pipeline, viewConstantsVa = view.ViewConstants(), cubeSrv, rotationYaw, intensity, blurMip](
+			[device = &_device, pipeline, viewConstantsVa = view.GetViewConstants(), cubeSrv, rotationYaw, intensity, blurMip](
 				const RenderGraphRegistry& registry, const EnvBackgroundPassData& passData, rhi::CommandContext& commandContext)
 			{
 				// パス定数(b2)。EnvironmentBackground.slang の EnvironmentBackgroundPassConstants の生成ミラー。
